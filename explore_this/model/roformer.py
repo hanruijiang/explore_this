@@ -92,7 +92,6 @@ class Attention(Module):
     ):
         super().__init__()
         self.heads = heads
-        self.scale = dim_head**-0.5
         dim_inner = heads * dim_head
 
         self.rotary_embed = rotary_embed

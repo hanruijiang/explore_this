@@ -32,14 +32,8 @@ def infer_beat_numbers(beats: np.ndarray, downbeats: np.ndarray) -> np.ndarray:
         if pickup_beats < beats_in_first_measure:
             start_counter = beats_in_first_measure - pickup_beats
         else:
-            print(
-                "WARNING: There are more beats in the pickup measure than in the first measure. The beat count will start from 2 without trying to estimate the length of the pickup measure."
-            )
             start_counter = 1
     else:
-        print(
-            "WARNING: There are less than two downbeats in the predictions. Something may be wrong. The beat count will start from 2 without trying to estimate the length of the pickup measure."
-        )
         start_counter = 1
 
     # assemble the beat numbers

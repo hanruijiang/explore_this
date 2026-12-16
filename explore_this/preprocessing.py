@@ -4,18 +4,18 @@ import torchaudio
 
 
 def load_audio(path, dtype="float64"):
+    """Read mono or channels-last audio and return its sample rate."""
     try:
         waveform, samplerate = torchaudio.load(path, channels_first=False)
-        waveform = np.asanyarray(waveform.squeeze().numpy(), dtype=dtype)
-        return waveform, samplerate
     except Exception:
-        # in case torchaudio fails, try soundfile
-        try:
-            import soundfile as sf
+        import soundfile as sf
 
-            return sf.read(path, dtype=dtype)
-        except Exception:
-            raise RuntimeError(f'Could not load audio from "{path}".')
+        return sf.read(path, dtype=dtype)
+
+    waveform = waveform.numpy()
+    if waveform.ndim == 2 and waveform.shape[1] == 1:
+        waveform = waveform[:, 0]
+    return np.asarray(waveform, dtype=dtype), samplerate
 
 
 class LogMelSpect(torch.nn.Module):

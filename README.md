@@ -1,45 +1,61 @@
-# Explore This! — inference
+# Explore This!
 
-Inference-only version of [Explore This!](https://github.com/CPJKU/explore_this), originally a fork of [Beat This!](https://github.com/CPJKU/beat_this). It predicts beats and downbeats from audio using a learned tatum grid and subgrid.
+Beat and downbeat tracking from audio using a learned tatum grid and subgrid. Based on [Explore This!](https://github.com/CPJKU/explore_this) and [Beat This!](https://github.com/CPJKU/beat_this).
 
 ## Installation
 
-Python 3.10 or newer. Install compatible PyTorch and torchaudio builds for your CPU or CUDA environment, then install this package:
+Use Python 3.10 or newer and compatible PyTorch and TorchAudio builds for your CPU or CUDA environment.
 
 ```bash
 pip install .
 ```
 
-For the original reference dependency versions, use `pip install -r requirements.txt` before installing the package. If your audio format needs a SoundFile fallback, install with `pip install ".[audio]"`.
+The reference dependency versions are listed in `requirements.txt`.
 
 ## Pretrained checkpoints
 
-Download the published model weights [here](https://cloud.cp.jku.at/index.php/s/wAkMA2T6NjxJjTo) and choose a full model checkpoint. Only load checkpoints from trusted sources: legacy Lightning checkpoints are deserialized using PyTorch with `weights_only=False`.
+[Download model weights](https://cloud.cp.jku.at/index.php/s/wAkMA2T6NjxJjTo). Use a full model checkpoint for beat and downbeat prediction. Load checkpoints only from trusted sources.
 
 ## Command line
 
 ```bash
-explore-this song.wav --checkpoint /path/to/model.ckpt --output song.beats
+explore-this song.wav --checkpoint model.ckpt --output song.beats
 ```
 
-Use `--device cuda` for GPU inference. The output is a tab-separated file containing beat times in seconds and beat numbers (1 marks a downbeat).
+Use `--device cuda` for GPU inference. The output is a tab-separated file with beat times in seconds and beat numbers (1 marks a downbeat).
 
 ## Python API
 
 ```python
 from explore_this.inference import load_model, predict_file
 
-model = load_model("/path/to/model.ckpt", device="cpu")
+model = load_model("model.ckpt", device="cpu")
 beats, downbeats = predict_file(model, "song.wav")
 ```
 
-Both outputs are NumPy arrays of timestamps in seconds. Reuse the loaded model for multiple files. For in-memory audio use `predict_audio(model, signal, sample_rate)` (mono or channels-last audio). The inference pipeline resamples to 22050 Hz, computes a log-mel spectrogram at 50 frames/second, and predicts in overlapping chunks.
+For in-memory audio, use `predict_audio(model, signal, sample_rate)` with a mono or channels-last array. Both prediction functions return NumPy arrays of timestamps in seconds. Audio is resampled to 22050 Hz, transformed into a 128-bin log-mel spectrogram at 50 frames per second, and processed in overlapping, window-aligned chunks by default.
 
-For spectrogram input or grid-only checkpoints, use `split_predict_aggregate(spect, 1500, "keep_first", model, end_goal="grid")`. The spectrogram must have shape (time, 128) on the model's device. The chunk size must be a multiple of the model's grid window size.
+To use Viterbi decoding instead of threshold decoding:
+
+```python
+model.subgrid_processor.mask_method = "viterbi"
+model.subgrid_processor.viterbi_transition_prob = 0.3
+beats, downbeats = predict_file(model, "song.wav")
+```
+
+For spectrogram input and grid-only checkpoints:
+
+```python
+from explore_this.inference import split_predict_aggregate
+
+prediction = split_predict_aggregate(spect, 1500, "keep_first", model, end_goal="grid")
+```
+
+The spectrogram has shape (time, 128) and must be on the model's device. The chunk size must be a positive multiple of the grid window size. For full checkpoints, use `end_goal="subgrid"` to obtain beat and downbeat masks and activations.
 
 ## License
 
-The code and published model weights are released under the [MIT license](LICENSE). Some original training material is copyrighted or subject to other licenses; see [the upstream discussion](https://github.com/CPJKU/beat_this/issues/18).
+The code and published model weights are released under the [MIT license](LICENSE). See [training material licensing](https://github.com/CPJKU/beat_this/issues/18) for information about the datasets.
 
 ## Cite
 ```

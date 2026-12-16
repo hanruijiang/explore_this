@@ -22,7 +22,6 @@ class GridOutput(BatchableDataclass):
     waves: torch.Tensor
 
 
-# TODO breaks / width adjustment / window overlap
 class WindowedGrid(nn.Module):
     """
     A module that transforms windowed latent tempo-phase representations into a time-dense activation.
@@ -39,10 +38,10 @@ class WindowedGrid(nn.Module):
     For every window and bin, an activation wave is calculated based on the frequency and phase.
     The activation wave is a cosine wave transformed to [0,1] and then squared.
     For each window the total activation wave is calculated as the weighted sum according to the probabilities.
-    The activation is differentiable and should be used to calculate the loss.
+    
 
     A max-bin activation is also calculated in the same way, except that instead of weighted sum it only cares about the most probable bin in each window.
-    This max-bin activation is then used to create a binary grid-mask. The grid-mask is not differentiable.
+    This max-bin activation is then used to create a binary grid-mask. 
     """
 
     def __init__(
@@ -51,7 +50,6 @@ class WindowedGrid(nn.Module):
         min_freq: float,
         bins_per_octave: int = 3,
         octaves: int = 4,
-        gradient_spread=0.2,
         sharp_activations=False,
         half_crossfade_frames=0,
         activation_cutoff: int | None = None,
@@ -71,11 +69,9 @@ class WindowedGrid(nn.Module):
         bin_minimums = min_freq * 2 ** (
             torch.arange(self.n_bins) / self.bins_per_octave
         )
-        # self.register_buffer("bin_minimums", bin_minimums)
         self.register_buffer("bin_minimums", bin_minimums, persistent=False)
         self.max_pool = nn.MaxPool1d(9, 1, 4)
         self.activation_cutoff = activation_cutoff
-        self.gradient_spread = gradient_spread
         self.sharp_activations = sharp_activations
         self.half_crossfade_frames = half_crossfade_frames
 
@@ -88,22 +84,10 @@ class WindowedGrid(nn.Module):
         self.register_buffer("wave_smoothing_kernel", kernel, persistent=False)
         self.wave_smoothing_padding = wave_smoothing_kernel_size // 2
 
-    def input_shape(self, windows):
-        return (windows, self.n_bins, 3)
-
     @staticmethod
     def probabilities(x):
         # ..., 3 -> ...
         return torch.softmax(x[..., 0], dim=-1)
-
-    def gradient_spread_weighted_sum(self, values, weights, spread):
-        # Expects values to be on the form (..., C, t)
-        spread_weights = (1 - spread) * weights + spread / self.n_bins
-
-        activation = torch.sum(values * weights[..., None], dim=-2)
-        spread_activation = torch.sum(values * spread_weights[..., None], dim=-2)
-
-        return spread_activation + (activation - spread_activation).detach()
 
     def adjustments(self, x):
         # ..., 3 -> ...
@@ -166,7 +150,7 @@ class WindowedGrid(nn.Module):
 
         return mask.detach(), waves.detach()
 
-    def forward(self, x: torch.Tensor, spread_gradient: bool = True) -> GridOutput:
+    def forward(self, x: torch.Tensor) -> GridOutput:
         # Assume features x is of shape (B, W, C, 3) and return something of shape (B, T)
         # where W is the number of windows and C is self.n_bins
         device = x.device
@@ -201,12 +185,7 @@ class WindowedGrid(nn.Module):
             y = y**2
         # y : (B, W, C, t_1)
 
-        if spread_gradient and torch.is_grad_enabled():
-            activation = self.gradient_spread_weighted_sum(
-                y, self.probabilities(x), self.gradient_spread
-            )
-        else:
-            activation = torch.sum(y * self.probabilities(x)[..., None], dim=-2)
+        activation = torch.sum(y * self.probabilities(x)[..., None], dim=-2)
 
         # activation : (B, W, t_1)
 
@@ -221,16 +200,8 @@ class WindowedGrid(nn.Module):
         )
 
 
-
 def crossfade_windows(x, edge_influence):
-    """
-    A replacement of
-        x = rearrange(x, "b w t -> b (w t)")
-    but with some crossfade_between windows.
-    This also means that the windows in x are expected to be of size t_w + 2 * overlap_frames, to
-
-    Is this actually useful at all? Probably not? But good tech to have
-    """
+    """Combine adjacent windows with linear crossfades."""
 
     if edge_influence == 0:
         return rearrange(x, "b w t -> b (w t)")

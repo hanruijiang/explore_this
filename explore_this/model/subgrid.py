@@ -73,32 +73,28 @@ class BeatSubgrid(nn.Module):
         self.mask_threshold = mask_threshold
         self.viterbi_transition_prob = max(viterbi_transition_prob, 1e-9)
 
-    def split_combined_state(self, x) -> tuple[int, int]:
-        """Returns the beat state index and downbeat state index, that can then be
-        interpreted like in grid_space_embedding.py"""
-        dbstate = x // self.beat_space_size
-        bstate = x - dbstate * self.beat_space_size
-        return bstate, dbstate
+    def _activations(self, x: Tensor, mask: Tensor) -> tuple[Tensor, Tensor]:
+        probs = x.softmax(dim=-1)
+        beat = (probs * self.is_beat).sum(dim=-1) * mask
+        downbeat = (probs * self.is_downbeat).sum(dim=-1) * mask
+        return beat, downbeat
 
-    def calculate_masks(self, x: Tensor, grid_mask: Tensor) -> tuple[Tensor, Tensor]:
-        """Calculate beat and downbeat masks from the grid mask. These are (B, T) boolean tensors."""
-
-        # PLACEHOLDER
+    def calculate_masks(
+        self, x: Tensor, grid_mask: Tensor, activations=None
+    ) -> tuple[Tensor, Tensor]:
+        """Decode beat and downbeat masks."""
         if self.mask_method == "threshold":
-            b_res = (x.softmax(dim=-1) * self.is_beat).sum(dim=-1)
-            b_res = b_res * grid_mask
-
-            db_res = (x.softmax(dim=-1) * self.is_downbeat).sum(dim=-1)
-            db_res = db_res * grid_mask
-
-            return b_res > self.mask_threshold, db_res > self.mask_threshold
+            if activations is None:
+                activations = self._activations(x, grid_mask)
+            beat, downbeat = activations
+            return beat > self.mask_threshold, downbeat > self.mask_threshold
 
         elif self.mask_method == "viterbi":
             # Transfer next_index to a transition matrix
             transitions = torch.zeros(
                 (self.input_size, self.input_size), device=x.device
             )
-            transitions[torch.arange(self.input_size), self.next_index] = 1
+            transitions[torch.arange(self.input_size, device=x.device), self.next_index] = 1
             transitions = (
                 transitions * (1 - self.viterbi_transition_prob)
                 + self.viterbi_transition_prob / self.input_size
@@ -129,13 +125,8 @@ class BeatSubgrid(nn.Module):
         mask is (B, T)
         """
 
-        b_res = (x.softmax(dim=-1) * self.is_beat).sum(dim=-1)
-        b_res = b_res * mask
-
-        db_res = (x.softmax(dim=-1) * self.is_downbeat).sum(dim=-1)
-        db_res = db_res * mask
-
-        b_mask, db_mask = self.calculate_masks(x, mask)
+        b_res, db_res = self._activations(x, mask)
+        b_mask, db_mask = self.calculate_masks(x, mask, (b_res, db_res))
 
         return SubgridOutput(
             b_activation=b_res,

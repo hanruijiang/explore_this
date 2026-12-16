@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "explore-this"
 version = "0.1"
-description = "Explore This! beat and downbeat inference"
+description = "Beat and downbeat tracking from audio"
 readme = "README.md"
 classifiers = [
     "Intended Audience :: Science/Research",
@@ -26,6 +26,7 @@ dependencies = [
     "einops",
     "rotary-embedding-torch",
     "soxr",
+    "soundfile",
 ]
 license = "MIT"
 license-files = ["LICENSE"]
@@ -36,10 +37,6 @@ explore_this = "explore_this"
 [project.urls]
 Repository = "https://github.com/hanruijiang/explore_this"
 Issues = "https://github.com/hanruijiang/explore_this/issues"
-
-
-[project.optional-dependencies]
-audio = ["soundfile"]
 
 [project.scripts]
 explore-this = "explore_this.inference:main"
