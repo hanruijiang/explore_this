@@ -4,25 +4,6 @@ from pathlib import Path
 import numpy as np
 
 
-def index_to_framewise(index, length):
-    """Convert an index to a framewise sequence"""
-    sequence = np.zeros(length, dtype=bool)
-    sequence[index] = True
-    return sequence
-
-
-def filename_to_augmentation(filename):
-    """Convert a filename to an augmentation factor."""
-    parts = Path(filename).stem.split("_")
-    augmentations = {}
-    for part in parts[1:]:
-        if part.startswith("ps"):
-            augmentations["shift"] = int(part[2:])
-        elif part.startswith("ts"):
-            augmentations["stretch"] = int(part[2:])
-    return augmentations
-
-
 def infer_beat_numbers(beats: np.ndarray, downbeats: np.ndarray) -> np.ndarray:
     """
     From beat and downbeat times, infer a number for each beat such that each downbeat
@@ -99,7 +80,8 @@ def save_beat_tsv(beats: np.ndarray, downbeats: np.ndarray, outpath: str) -> Non
         with open(outpath, "w") as f:
             f.writelines(f"{beat}\t{number}\n" for beat, number in zip(beats, numbers))
     except KeyboardInterrupt:
-        outpath.unlink()  # avoid half-written files
+        Path(outpath).unlink(missing_ok=True)  # avoid half-written files
+        raise
 
 
 def replace_state_dict_key(state_dict: dict, old: str, new: str):

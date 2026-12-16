@@ -1,41 +1,45 @@
-# Explore This!
+# Explore This! — inference
 
-This is a fork of [Beat This!](https://github.com/CPJKU/beat_this). 
+Inference-only version of [Explore This!](https://github.com/CPJKU/explore_this), originally a fork of [Beat This!](https://github.com/CPJKU/beat_this). It predicts beats and downbeats from audio using a learned tatum grid and subgrid.
 
-To run the code, follow the instructions for Beat This! about how to install all of the dependencies. 
+## Installation
 
-This is a slightly cleaned up version of the code that was used for our paper, though it should hopefully not affect reproducability. 
-If the cleaning accidentally broke something, the commit with hash 18906da44d2247b19829e0cf9a098bed6d42316f is the original.
+Python 3.10 or newer. Install compatible PyTorch and torchaudio builds for your CPU or CUDA environment, then install this package:
 
-
-## Training 
-The cross validation models in the paper were trained using (i=0,1,...,7)
-```
-python launch_scripts/train.py --name=final_crossval --logger=wandb --transformer-dim=256 --n-layers=3 --subgrid-transformer-layers=3 --grid-window-size=50 --subgrid-regularization-scale=0.1 --grid-regularization-weight=0.1 --grid-reg-phase-factor=3 --grid-reg-freq-scale=0.004 --subgrid-max-downbeat-meter=7 --subgrid-loss-scale=30 --fold=i
+```bash
+pip install .
 ```
 
-The full version were trained with (i=0,1,2)
+For the original reference dependency versions, use `pip install -r requirements.txt` before installing the package. If your audio format needs a SoundFile fallback, install with `pip install ".[audio]"`.
+
+## Pretrained checkpoints
+
+Download the published model weights [here](https://cloud.cp.jku.at/index.php/s/wAkMA2T6NjxJjTo) and choose a full model checkpoint. Only load checkpoints from trusted sources: legacy Lightning checkpoints are deserialized using PyTorch with `weights_only=False`.
+
+## Command line
+
+```bash
+explore-this song.wav --checkpoint /path/to/model.ckpt --output song.beats
 ```
-python launch_scripts/train.py --name=final_0 --logger=wandb --transformer-dim=256 --n-layers=3 --subgrid-transformer-layers=3 --grid-window-size=50 --subgrid-regularization-scale=0.1 --grid-regularization-weight=0.1 --grid-reg-phase-factor=3 --grid-reg-freq-scale=0.004 --subgrid-max-downbeat-meter=7 --subgrid-loss-scale=30 --no-val --seed=i
+
+Use `--device cuda` for GPU inference. The output is a tab-separated file containing beat times in seconds and beat numbers (1 marks a downbeat).
+
+## Python API
+
+```python
+from explore_this.inference import load_model, predict_file
+
+model = load_model("/path/to/model.ckpt", device="cpu")
+beats, downbeats = predict_file(model, "song.wav")
 ```
 
-## Trained models
-The weights for the cross validation and final models can be downloaded [here](https://cloud.cp.jku.at/index.php/s/wAkMA2T6NjxJjTo).  
-```notebooks/results.ipynb``` shows how the models can be loaded.  
+Both outputs are NumPy arrays of timestamps in seconds. Reuse the loaded model for multiple files. For in-memory audio use `predict_audio(model, signal, sample_rate)` (mono or channels-last audio). The inference pipeline resamples to 22050 Hz, computes a log-mel spectrogram at 50 frames/second, and predicts in overlapping chunks.
 
-## Implementation of the grid and subgrid
-This is the important part of this repository, and is what differs from Beat This. 
-```explore_this/model/grid.py``` and ```explore_this/model/subgrid.py``` contain the majority of the logic for the modules, and the rest is either in files imported by those or in ```explore_this/model/beat_tracker.py``` (which chains together the modules) or ```explore_this/model/pl_module.py``` (where the losses are applied).
-
-## Other differences
-During developement, we played around with artificial data to test the isolated grid module, and also wrote some code to visualize and analyze certain parts of the model. This auxiliary code is kept in ```explore_this/architecture_testing``` for inspiration, but is not referenced by the actual model or the launch scripts. 
-
-In ```notebooks/results.ipynb```, we include the script that calculates all paper-referenced metrics on the different datasets using the models trained with the above scripts. We used this instead of the "compute_paper_metrics.py" used by Beat This as it simplifies analysis. 
+For spectrogram input or grid-only checkpoints, use `split_predict_aggregate(spect, 1500, "keep_first", model, end_goal="grid")`. The spectrogram must have shape (time, 128) on the model's device. The chunk size must be a multiple of the model's grid window size.
 
 ## License
-The code and the published model weights are released under the [MIT license](LICENSE). Note that some of the training files are fully copyrighted or under limited Creative Commons licenses, and it is up to the user to assess whether this may impact their use case.
 
-See https://github.com/CPJKU/beat_this/issues/18 for discussion on licensing of model weights.
+The code and published model weights are released under the [MIT license](LICENSE). Some original training material is copyrighted or subject to other licenses; see [the upstream discussion](https://github.com/CPJKU/beat_this/issues/18).
 
 ## Cite
 ```

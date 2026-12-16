@@ -15,13 +15,7 @@ def load_audio(path, dtype="float64"):
 
             return sf.read(path, dtype=dtype)
         except Exception:
-            # some files are not readable by soundfile, try madmom
-            try:
-                import madmom
-
-                return madmom.io.load_audio_file(str(path), dtype=dtype)
-            except Exception:
-                raise RuntimeError(f'Could not load audio from "{path}".')
+            raise RuntimeError(f'Could not load audio from "{path}".')
 
 
 class LogMelSpect(torch.nn.Module):

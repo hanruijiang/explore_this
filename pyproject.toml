@@ -1,11 +1,11 @@
 [build-system]
-requires = ["setuptools"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "explore-this"
 version = "0.1"
-description = "Explore This! beat tracker"
+description = "Explore This! beat and downbeat inference"
 readme = "README.md"
 classifiers = [
     "Intended Audience :: Science/Research",
@@ -18,7 +18,7 @@ authors = [
     {name = "Francesco Foscarin", email = "francesco.foscarin@jku.at"},
     {name = "Jan Schlüter", email = "jan.schlueter@jku.at"},
 ]
-requires-python = ">=3"
+requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.20",
     "torch>=2",
@@ -34,6 +34,12 @@ license-files = ["LICENSE"]
 explore_this = "explore_this"
 
 [project.urls]
-Repository = "https://github.com/CPJKU/explore_this"
-Issues = "https://github.com/CPJKU/explore_this/issues"
+Repository = "https://github.com/hanruijiang/explore_this"
+Issues = "https://github.com/hanruijiang/explore_this/issues"
 
+
+[project.optional-dependencies]
+audio = ["soundfile"]
+
+[project.scripts]
+explore-this = "explore_this.inference:main"
