@@ -4,18 +4,17 @@ import torch
 from einops import rearrange
 from torch import nn
 
-from explore_this.batchable_dataclass import BatchableDataclass
 
 
 @dataclass
-class GridOutput(BatchableDataclass):
+class GridOutput:
     # B x T
     activation: torch.Tensor
 
     # B x W x C x 3 (w is window, c is bin)
     features: torch.Tensor
 
-    # B x T (cos, sin)
+    # B x T
     mask: torch.Tensor
 
     # B x T x 2 (cos, sin)
@@ -36,12 +35,12 @@ class WindowedGrid(nn.Module):
     - x[...,2] represent phases, with a period of 1.
 
     For every window and bin, an activation wave is calculated based on the frequency and phase.
-    The activation wave is a cosine wave transformed to [0,1] and then squared.
+    The activation wave is a cosine wave mapped to [0, 1].
     For each window the total activation wave is calculated as the weighted sum according to the probabilities.
-    
+
 
     A max-bin activation is also calculated in the same way, except that instead of weighted sum it only cares about the most probable bin in each window.
-    This max-bin activation is then used to create a binary grid-mask. 
+    This max-bin activation is then used to create a binary grid-mask.
     """
 
     def __init__(
@@ -50,19 +49,15 @@ class WindowedGrid(nn.Module):
         min_freq: float,
         bins_per_octave: int = 3,
         octaves: int = 4,
-        sharp_activations=False,
         half_crossfade_frames=0,
-        activation_cutoff: int | None = None,
         wave_smoothing_sigma=3,
         wave_smoothing_kernel_size=15,
     ) -> None:
 
         super().__init__()
         self.window_size = window_size
-        self.min_freq = min_freq
 
         self.bins_per_octave = bins_per_octave
-        self.octaves = octaves
         self.bin_size = 2 ** (1 / bins_per_octave)
 
         self.n_bins = bins_per_octave * octaves
@@ -71,8 +66,6 @@ class WindowedGrid(nn.Module):
         )
         self.register_buffer("bin_minimums", bin_minimums, persistent=False)
         self.max_pool = nn.MaxPool1d(9, 1, 4)
-        self.activation_cutoff = activation_cutoff
-        self.sharp_activations = sharp_activations
         self.half_crossfade_frames = half_crossfade_frames
 
         assert wave_smoothing_kernel_size % 2 == 1
@@ -142,8 +135,6 @@ class WindowedGrid(nn.Module):
 
         ml_bin_cosine = waves[..., 0]
         mask = ml_bin_cosine == self.max_pool(ml_bin_cosine)
-        if self.activation_cutoff is not None:
-            mask = mask & (ml_bin_cosine > self.activation_cutoff)
 
         mask[:, 0] = 0
         mask[:, -1] = 0
@@ -181,8 +172,6 @@ class WindowedGrid(nn.Module):
         # y : (B, W, C, t_1)
         y = torch.cos(frame_phase)
         y = (y + 1) / 2  # Transform y to [0, 1]
-        if self.sharp_activations:
-            y = y**2
         # y : (B, W, C, t_1)
 
         activation = torch.sum(y * self.probabilities(x)[..., None], dim=-2)

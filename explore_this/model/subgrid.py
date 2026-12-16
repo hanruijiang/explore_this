@@ -4,14 +4,13 @@ from typing import Literal
 import torch
 from torch import Tensor, nn
 
-from explore_this.batchable_dataclass import BatchableDataclass
 from explore_this.model.grid_space_embedding import space_size, advance_index, is_hit
 
 from explore_this.viterbi import viterbi
 
 
 @dataclass
-class SubgridOutput(BatchableDataclass):
+class SubgridOutput:
     # Sparse (B, T) tensors of probabilities of beat/downbeats, masked by the grid mask
     b_activation: Tensor
     db_activation: Tensor
@@ -57,11 +56,7 @@ class BeatSubgrid(nn.Module):
         )
         is_downbeat = is_downbeat * is_beat
 
-        self.max_beat_meter = max_beat_meter
-        self.max_downbeat_meter = max_downbeat_meter
 
-        self.beat_space_size = beat_space_size
-        self.downbeat_space_size = downbeat_space_size
         self.input_size = beat_space_size * downbeat_space_size
 
         self.register_buffer("next_index", combined_map, persistent=False)  # int tensor

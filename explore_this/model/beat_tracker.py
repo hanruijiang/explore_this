@@ -11,7 +11,6 @@ from einops.layers.torch import Rearrange
 from rotary_embedding_torch import RotaryEmbedding
 from torch import Tensor, nn
 
-from explore_this.batchable_dataclass import BatchableDataclass
 from explore_this.model import roformer
 from explore_this.model.grid import GridOutput, WindowedGrid
 from explore_this.model.subgrid import BeatSubgrid, SubgridOutput
@@ -19,7 +18,7 @@ from explore_this.utils import replace_state_dict_key
 
 
 @dataclass
-class ModelOutput(BatchableDataclass):
+class ModelOutput:
     grid_features: Tensor | None
     grid_activations: Tensor | None
     grid_mask: Tensor
@@ -57,12 +56,11 @@ class ExploreThis(nn.Module):
         n_layers: int = 6,
         head_dim: int = 32,
         stem_dim: int = 32,
-        dropout: dict = {"frontend": 0.1, "transformer": 0.2},
+        dropout: dict | None = None,
         partial_transformers: bool = True,
         # Grid stuff
         grid_window_size: int = 50,
-        # 400 bpm means ~7 bps which means 7/50 ~= 1/7 beats per 20ms. max_freq=0.2 should be safe, it corresponds to 600 bpm
-        # that means min_freq is around 0.01 (1 peak per 2 seconds)
+        # Minimum grid frequency in peaks per frame.
         grid_min_freq: float = 0.01,
         grid_bins_per_octave: int = 3,
         grid_half_crossfade_frames: int = 4,
@@ -75,6 +73,8 @@ class ExploreThis(nn.Module):
         kaiming_grid_last_factor=0.01,
     ):
         super().__init__()
+        if dropout is None:
+            dropout = {"frontend": 0.1, "transformer": 0.2}
         self.use_subgrid = use_subgrid
         # shared rotary embedding for frontend blocks and transformer blocks
         rotary_embed = RotaryEmbedding(head_dim)
@@ -235,11 +235,6 @@ class ExploreThis(nn.Module):
             )
             if module.bias is not None:
                 torch.nn.init.zeros_(module.bias)
-        elif isinstance(module, nn.Embedding):
-            torch.nn.init.normal_(module.weight, mean=0.0, std=0.02)
-            if module.padding_idx is not None:
-                with torch.no_grad():
-                    module.weight[module.padding_idx].fill_(0)
 
     def pre_grid_forward(self, x: Tensor) -> Tensor:
         return self.transformer_blocks(self.frontend(x))
@@ -282,12 +277,6 @@ class ExploreThis(nn.Module):
         # remove _orig_mod prefixes for compiled models
         state_dict = replace_state_dict_key(state_dict, "_orig_mod.", "")
         super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
-
-    def state_dict(self, *args, **kwargs):
-        state_dict = super().state_dict(*args, **kwargs)
-        # remove _orig_mod prefixes for compiled models
-        state_dict = replace_state_dict_key(state_dict, "_orig_mod.", "")
-        return state_dict
 
 
 class PartialFTTransformer(nn.Module):
@@ -421,8 +410,6 @@ class SubgridBlock(nn.Module):
         head_dim,
     ) -> None:
         super().__init__()
-        self.max_beat_meter = max_beat_meter
-        self.max_downbeat_meter = max_downbeat_meter
         self.subgrid_processor = BeatSubgrid(
             max_beat_meter,
             max_downbeat_meter,

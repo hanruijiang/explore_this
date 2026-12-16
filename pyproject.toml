@@ -31,9 +31,6 @@ dependencies = [
 license = "MIT"
 license-files = ["LICENSE"]
 
-[tool.setuptools.package-dir]
-explore_this = "explore_this"
-
 [project.urls]
 Repository = "https://github.com/hanruijiang/explore_this"
 Issues = "https://github.com/hanruijiang/explore_this/issues"

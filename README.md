@@ -4,17 +4,22 @@ Beat and downbeat tracking from audio using a learned tatum grid and subgrid. Ba
 
 ## Installation
 
-Use Python 3.10 or newer and compatible PyTorch and TorchAudio builds for your CPU or CUDA environment.
+Python 3.10+ with matching PyTorch and TorchAudio builds for CPU or CUDA.
 
 ```bash
 pip install .
 ```
 
-The reference dependency versions are listed in `requirements.txt`.
+For the reference dependency versions:
 
-## Pretrained checkpoints
+```bash
+pip install -r requirements.txt
+pip install --no-deps .
+```
 
-[Download model weights](https://cloud.cp.jku.at/index.php/s/wAkMA2T6NjxJjTo). Use a full model checkpoint for beat and downbeat prediction. Load checkpoints only from trusted sources.
+## Model weights
+
+[Download pretrained checkpoints](https://cloud.cp.jku.at/index.php/s/wAkMA2T6NjxJjTo). Use a full model checkpoint for beat and downbeat prediction. Load only trusted checkpoints.
 
 ## Command line
 
@@ -22,7 +27,7 @@ The reference dependency versions are listed in `requirements.txt`.
 explore-this song.wav --checkpoint model.ckpt --output song.beats
 ```
 
-Use `--device cuda` for GPU inference. The output is a tab-separated file with beat times in seconds and beat numbers (1 marks a downbeat).
+Use `--device cuda` for GPU inference. The output is a TSV file containing beat times in seconds and beat numbers (1 = downbeat). Audio formats depend on TorchAudio and SoundFile.
 
 ## Python API
 
@@ -33,9 +38,25 @@ model = load_model("model.ckpt", device="cpu")
 beats, downbeats = predict_file(model, "song.wav")
 ```
 
-For in-memory audio, use `predict_audio(model, signal, sample_rate)` with a mono or channels-last array. Both prediction functions return NumPy arrays of timestamps in seconds. Audio is resampled to 22050 Hz, transformed into a 128-bin log-mel spectrogram at 50 frames per second, and processed in overlapping, window-aligned chunks by default.
+Use `predict_audio(model, signal, sample_rate)` for mono or channels-last NumPy audio. Float samples use the usual [-1, 1] scale; integer PCM is normalized by dtype. Both functions return NumPy arrays of timestamps in seconds.
 
-To use Viterbi decoding instead of threshold decoding:
+Audio is resampled to 22050 Hz and converted to a 128-bin log-mel spectrogram at 50 frames per second. Inference uses overlapping, window-aligned chunks.
+
+### Batch inference
+
+Reuse the log-mel transform when processing multiple files:
+
+```python
+from explore_this.preprocessing import LogMelSpect
+
+log_mel = LogMelSpect(device="cpu")
+for audio_path in ["song1.wav", "song2.wav"]:
+    beats, downbeats = predict_file(model, audio_path, log_mel=log_mel)
+```
+
+Use the default transform settings and the model's device.
+
+### Viterbi decoding
 
 ```python
 model.subgrid_processor.mask_method = "viterbi"
@@ -43,7 +64,7 @@ model.subgrid_processor.viterbi_transition_prob = 0.3
 beats, downbeats = predict_file(model, "song.wav")
 ```
 
-For spectrogram input and grid-only checkpoints:
+### Spectrogram inference
 
 ```python
 from explore_this.inference import split_predict_aggregate
@@ -51,11 +72,11 @@ from explore_this.inference import split_predict_aggregate
 prediction = split_predict_aggregate(spect, 1500, "keep_first", model, end_goal="grid")
 ```
 
-The spectrogram has shape (time, 128) and must be on the model's device. The chunk size must be a positive multiple of the grid window size. For full checkpoints, use `end_goal="subgrid"` to obtain beat and downbeat masks and activations.
+The spectrogram has shape (time, 128) and is on the model's device. Chunk size is a positive multiple of the grid window size. Use `end_goal="grid"` for grid-only checkpoints or `end_goal="subgrid"` for beat and downbeat masks and activations from full checkpoints.
 
 ## License
 
-The code and published model weights are released under the [MIT license](LICENSE). See [training material licensing](https://github.com/CPJKU/beat_this/issues/18) for information about the datasets.
+The code and published model weights are released under the [MIT license](LICENSE). See [training material licensing](https://github.com/CPJKU/beat_this/issues/18) for dataset licensing information.
 
 ## Cite
 ```

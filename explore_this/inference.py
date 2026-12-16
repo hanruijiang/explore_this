@@ -169,16 +169,35 @@ def predict_audio(
     signal: np.ndarray,
     sample_rate: int,
     chunk_size: int = 1500,
+    *,
+    log_mel: LogMelSpect | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Return beats and downbeats in seconds from mono or channels-last audio."""
+    """Return beat and downbeat times from mono or channels-last audio.
+
+    Float samples use the usual [-1, 1] audio scale; integer PCM is normalized
+    by its dtype. An optional log_mel can be reused on the model's device.
+    """
     if not model.use_subgrid:
         raise ValueError("Beat and downbeat prediction requires a subgrid checkpoint")
 
     signal = np.asarray(signal)
+    if signal.ndim not in (1, 2) or signal.size == 0:
+        raise ValueError("Expected non-empty mono or channels-last audio")
+    if sample_rate <= 0:
+        raise ValueError("Sample rate must be positive")
+
+    if np.issubdtype(signal.dtype, np.signedinteger):
+        signal = signal.astype(np.float64) / float(-int(np.iinfo(signal.dtype).min))
+    elif np.issubdtype(signal.dtype, np.unsignedinteger):
+        midpoint = (int(np.iinfo(signal.dtype).max) + 1) / 2
+        signal = (signal.astype(np.float64) - midpoint) / midpoint
+    elif not np.issubdtype(signal.dtype, np.floating):
+        raise ValueError("Expected floating-point audio or integer PCM samples")
+    elif signal.dtype not in (np.float32, np.float64):
+        signal = signal.astype(np.float32)
+
     if signal.ndim == 2:
         signal = signal.mean(axis=1)
-    if signal.ndim != 1 or signal.size == 0 or sample_rate <= 0:
-        raise ValueError("Expected non-empty mono or channels-last audio and a positive sample rate")
     if not np.isfinite(signal).all():
         raise ValueError("Audio contains non-finite samples")
     if sample_rate != 22050:
@@ -192,7 +211,9 @@ def predict_audio(
     if waveform.numel() <= 512:
         waveform = F.pad(waveform, (0, 513 - waveform.numel()))
 
-    spect = LogMelSpect(device=device)(waveform)
+    if log_mel is None:
+        log_mel = LogMelSpect(device=device)
+    spect = log_mel(waveform)
     prediction = split_predict_aggregate(spect, chunk_size, "keep_first", model)
     duration = len(signal) / 22050
     beats = np.flatnonzero(prediction.beat_mask.cpu().numpy()) / 50.0
@@ -201,11 +222,15 @@ def predict_audio(
 
 
 def predict_file(
-    model: ExploreThis, audio_path: str, chunk_size: int = 1500
+    model: ExploreThis,
+    audio_path: str,
+    chunk_size: int = 1500,
+    *,
+    log_mel: LogMelSpect | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Load audio and return beats and downbeats in seconds."""
     signal, sample_rate = load_audio(audio_path)
-    return predict_audio(model, signal, sample_rate, chunk_size)
+    return predict_audio(model, signal, sample_rate, chunk_size, log_mel=log_mel)
 
 
 def main():
