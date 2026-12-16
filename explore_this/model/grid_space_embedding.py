@@ -29,7 +29,7 @@ def get_state(index: torch.Tensor) -> torch.Tensor:
 
 
 def get_index(state: torch.Tensor) -> torch.Tensor:
-    # Left inverse of get_index
+    # Left inverse of get_state
     # Undefined behaviour for impossible values for x
     # Assume x is integer tensor of shape P x 2
     meters = state[..., 0] - 1
@@ -42,7 +42,6 @@ def space_size(max_meter: int) -> int:
 
 
 def advance_state(x: torch.Tensor) -> torch.Tensor:
-    # TODO think about if this needs to be detached as well
     y = x.clone()
     y[..., 1] = (x[..., 1] % x[..., 0]) + 1
     return y

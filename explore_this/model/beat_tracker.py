@@ -11,7 +11,6 @@ from einops.layers.torch import Rearrange
 from rotary_embedding_torch import RotaryEmbedding
 from torch import Tensor, nn
 
-from explore_this.batchable_dataclass import BatchableDataclass
 from explore_this.model import roformer
 from explore_this.model.grid import GridOutput, WindowedGrid
 from explore_this.model.subgrid import BeatSubgrid, SubgridOutput
@@ -19,23 +18,15 @@ from explore_this.utils import replace_state_dict_key
 
 
 @dataclass
-class ModelOutput(BatchableDataclass):
-    grid_features: Tensor
-    grid_activations: Tensor
-
+class ModelOutput:
+    grid_features: Tensor | None
+    grid_activations: Tensor | None
     grid_mask: Tensor
-
-    subgrid_features: Tensor
-
-    beat_activation: Tensor
-    beat_mask: Tensor
-
-    downbeat_activation: Tensor
-    downbeat_mask: Tensor
-
-    def get_masked_subgrid_features(self, index):
-        m = self.grid_mask[index]
-        return self.subgrid_features[index][m]
+    subgrid_features: Tensor | None
+    beat_activation: Tensor | None
+    beat_mask: Tensor | None
+    downbeat_activation: Tensor | None
+    downbeat_mask: Tensor | None
 
 
 class ExploreThis(nn.Module):
@@ -54,7 +45,6 @@ class ExploreThis(nn.Module):
         stem_dim (int): The out dimension of the stem convolutional layer (default: 32).
         dropout (dict): A dictionary specifying the dropout rates for different parts of the model
             (default: {"frontend": 0.1, "transformer": 0.2}).
-        sum_head (bool): Whether to use a SumHead for the final predictions (default: True) or plain independent projections.
         partial_transformers (bool): Whether to include partial frequency- and time-transformers in the frontend (default: True)
     """
 
@@ -66,26 +56,25 @@ class ExploreThis(nn.Module):
         n_layers: int = 6,
         head_dim: int = 32,
         stem_dim: int = 32,
-        dropout: dict = {"frontend": 0.1, "transformer": 0.2},
+        dropout: dict | None = None,
         partial_transformers: bool = True,
         # Grid stuff
         grid_window_size: int = 50,
-        # 400 bpm means ~7 bps which means 7/50 ~= 1/7 beats per 20ms. max_freq=0.2 should be safe, it corresponds to 600 bpm
-        # that means min_freq is around 0.01 (1 peak per 2 seconds)
+        # Minimum grid frequency in peaks per frame.
         grid_min_freq: float = 0.01,
         grid_bins_per_octave: int = 3,
-        grid_pred_prob_spread: float = 0.05,
         grid_half_crossfade_frames: int = 4,
         # Subgrid stuff
         use_subgrid: bool = True,
         subgrid_transformer_layers=3,
         max_subgrid_meter: int = 4,
         max_subgrid_downbeat_meter: int = 15,
-        # TESTING
         kaiming_init_grid=True,
         kaiming_grid_last_factor=0.01,
     ):
         super().__init__()
+        if dropout is None:
+            dropout = {"frontend": 0.1, "transformer": 0.2}
         self.use_subgrid = use_subgrid
         # shared rotary embedding for frontend blocks and transformer blocks
         rotary_embed = RotaryEmbedding(head_dim)
@@ -141,7 +130,6 @@ class ExploreThis(nn.Module):
             window_size=grid_window_size,
             min_freq=grid_min_freq,
             bins_per_octave=grid_bins_per_octave,
-            gradient_spread=grid_pred_prob_spread,
             half_crossfade_frames=grid_half_crossfade_frames,
         )
 
@@ -152,7 +140,6 @@ class ExploreThis(nn.Module):
 
         # Create subgrid
         if use_subgrid:
-            # It is important that this is named something with subgrid because state-dict is filtered on the name later
             self.subgrid_block = SubgridBlock(
                 max_beat_meter=max_subgrid_meter,
                 max_downbeat_meter=max_subgrid_downbeat_meter,
@@ -248,64 +235,18 @@ class ExploreThis(nn.Module):
             )
             if module.bias is not None:
                 torch.nn.init.zeros_(module.bias)
-        elif isinstance(module, nn.Embedding):
-            torch.nn.init.normal_(module.weight, mean=0.0, std=0.02)
-            if module.padding_idx is not None:
-                with torch.no_grad():
-                    module.weight[module.padding_idx].fill_(0)
 
     def pre_grid_forward(self, x: Tensor) -> Tensor:
-        x1 = self.frontend(x)
-        x2 = self.transformer_blocks(x1)
-
-        # if torch.any(torch.isnan(x1)):
-        #     print(f"{x.mean(dim=(1,2))=}")
-        #     print(f"{x.amin(dim=(1,2))=}")
-        #     print(f"{x.amax(dim=(1,2))=}")
-        #     print(f"{x1.mean(dim=(1,2))=}")
-        #     raise ValueError("nan after frontend")
-        # if torch.any(torch.isnan(x2)):
-        #     print(f"{x.mean(dim=(1,2))=}")
-        #     print(f"{x1.mean(dim=(1,2))=}")
-        #     print(f"{x2.mean(dim=(1,2))=}")
-        #     raise ValueError("nan after transformers")
-
-        return x2
+        return self.transformer_blocks(self.frontend(x))
 
     def grid_forward(self, x: Tensor) -> GridOutput:
-        x1 = self.grid_block.forward(x)
-        # if x1.hasnan():
-        #     print(f"{x.mean(dim=(1,2))=}")
-        #     print(f"{x1.activation.mean(dim=(1))=}")
-        #     print(f"{x1.features.mean(dim=(1,2,3))=}")
-        #     print(f"{x1.mask.mean(dim=(1))=}")
-        #     raise ValueError("nan after grid_forward")
-        return x1
+        return self.grid_block(x)
 
     def subgrid_forward(self, signal: Tensor, grid: GridOutput) -> SubgridOutput:
-        x1 = self.subgrid_block.forward(
-            signal,
-            grid.mask,
-            grid.waves,
-        )
+        return self.subgrid_block(signal, grid.mask, grid.waves)
 
-        # if x1.hasnan():
-        #     print(f"{signal.mean(dim=(1,2))=}")
-        #     print(f"{grid.mask.sum(dim=1)=}")
-        #     print(f"{grid.waves.mean(dim=(1,2))=}")
-        #     print(f"{grid.activation.mean(dim=1)=}")
-        #     print(f"{x1.features.mean(dim=(1,2))=}")
-        #     print(f"{x1.b_activation.mean(dim=(1))=}")
-        #     print(f"{x1.beat_mask.sum(dim=(1))=}")
-        #     print(f"{x1.db_activation.mean(dim=(1))=}")
-        #     print(f"{x1.downbeat_mask.sum(dim=(1))=}")
-        #     raise ValueError("nan after subgrid_forward")
-        return x1
-
-    def forward(self, x, detach_pregrid=False) -> ModelOutput:
+    def forward(self, x) -> ModelOutput:
         x = self.pre_grid_forward(x)
-        if detach_pregrid:
-            x = x.detach()
         y = self.grid_forward(x)
 
         if not self.use_subgrid:
@@ -313,11 +254,11 @@ class ExploreThis(nn.Module):
                 grid_features=y.features,
                 grid_activations=y.activation,
                 grid_mask=y.mask,
-                beat_mask=None,  # type: ignore
-                beat_activation=None,  # type: ignore
-                downbeat_mask=None,  # type: ignore
-                downbeat_activation=None,  # type: ignore
-                subgrid_features=None,  # type: ignore
+                beat_mask=None,
+                beat_activation=None,
+                downbeat_mask=None,
+                downbeat_activation=None,
+                subgrid_features=None,
             )
 
         z = self.subgrid_forward(x, y)
@@ -337,64 +278,11 @@ class ExploreThis(nn.Module):
         state_dict = replace_state_dict_key(state_dict, "_orig_mod.", "")
         super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
-    def state_dict(self, *args, **kwargs):
-        state_dict = super().state_dict(*args, **kwargs)
-        # remove _orig_mod prefixes for compiled models
-        state_dict = replace_state_dict_key(state_dict, "_orig_mod.", "")
-        return state_dict
-
-
-class PartialRoformer(nn.Module):
-    """
-    Takes a (batch, channels, freqs, time) input, applies self-attention and
-    a feed-forward block either only across frequencies or only across time.
-    Returns a tensor of the same shape as the input.
-    """
-
-    def __init__(
-        self,
-        dim: int,
-        dim_head: int,
-        n_head: int,
-        direction: str,
-        rotary_embed: RotaryEmbedding,
-        dropout: float,
-    ):
-        super().__init__()
-
-        assert dim % dim_head == 0, "dim must be divisible by dim_head"
-        assert dim // dim_head == n_head, "n_head must be equal to dim // dim_head"
-        self.direction = direction[0].lower()
-        if self.direction not in "ft":
-            raise ValueError(f"direction must be F or T, got {direction}")
-        self.attn = roformer.Attention(
-            dim,
-            heads=n_head,
-            dim_head=dim_head,
-            dropout=dropout,
-            rotary_embed=rotary_embed,
-        )
-        self.ff = roformer.FeedForward(dim, dropout=dropout)
-
-    def forward(self, x):
-        b = len(x)
-        if self.direction == "f":
-            pattern = "(b t) f c"
-        elif self.direction == "t":
-            pattern = "(b f) t c"
-        x = rearrange(x, f"b c f t -> {pattern}")
-        x = x + self.attn(x)
-        x = x + self.ff(x)
-        x = rearrange(x, f"{pattern} -> b c f t", b=b)
-        return x
-
 
 class PartialFTTransformer(nn.Module):
     """
     Takes a (batch, channels, freqs, time) input, applies self-attention and
-    a feed-forward block once across frequencies and once across time. Same
-    as applying two PartialRoformer() in sequence, but encapsulated in a single
-    module. Returns a tensor of the same shape as the input.
+    a feed-forward block once across frequencies and once across time.  Returns a tensor of the same shape as the input.
     """
 
     def __init__(
@@ -505,7 +393,6 @@ class GridBlock(nn.Module):
 
     def forward(self, x) -> GridOutput:
         y = self.layers(x)
-        # y.activation has shape b t
         return y
 
 
@@ -523,8 +410,6 @@ class SubgridBlock(nn.Module):
         head_dim,
     ) -> None:
         super().__init__()
-        self.max_beat_meter = max_beat_meter
-        self.max_downbeat_meter = max_downbeat_meter
         self.subgrid_processor = BeatSubgrid(
             max_beat_meter,
             max_downbeat_meter,

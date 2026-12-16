@@ -1,3 +1,4 @@
+import argparse
 import inspect
 
 import numpy as np
@@ -6,117 +7,55 @@ import torch
 import torch.nn.functional as F
 
 from explore_this.model.beat_tracker import ExploreThis, ModelOutput
-
-from explore_this.model.grid import GridOutput
-from explore_this.model.subgrid import SubgridOutput
 from explore_this.preprocessing import LogMelSpect, load_audio
 from explore_this.utils import replace_state_dict_key, save_beat_tsv
 
 
 def load_checkpoint(checkpoint_path: str, device: str | torch.device = "cpu") -> dict:
-    """
-    Load a ExploreThis checkpoint as a dictionary.
-
-    Args:
-        checkpoint_path (str): The path to the checkpoint.
-        device (torch.device or str): The device to load the model on.
-
-    Returns:
-        dict: The loaded checkpoint dictionary.
-    """
-    try:
-        # try interpreting as local file name
-        weights_only = {"weights_only": False} if torch.__version__ >= "2" else {}
-        return torch.load(checkpoint_path, map_location=device, **weights_only)
-    except FileNotFoundError:
-        raise ValueError(
-            "Could not load the checkpoint given the provided name",
-            checkpoint_path,
-        )
+    """Load a trusted model checkpoint."""
+    return torch.load(checkpoint_path, map_location=device, weights_only=False)
 
 
-def load_model(checkpoint_path: str, device: str | torch.device = "cpu") -> ExploreThis:
-    """
-    Load a ExploreThis model from a checkpoint.
+def load_model(checkpoint_path: str | None, device: str | torch.device = "cpu") -> ExploreThis:
+    """Load a model and move it to the inference device."""
+    if checkpoint_path is None:
+        return ExploreThis().to(device).eval()
 
-    Args:
-        checkpoint_path (str): The path to the checkpoint.
-        device (torch.device or str): The device to load the model on.
+    checkpoint = load_checkpoint(checkpoint_path)
+    hparams = checkpoint["hyper_parameters"]
+    model_args = {
+        k: v for k, v in hparams.items() if k in inspect.signature(ExploreThis).parameters
+    }
+    model_args.setdefault("use_subgrid", hparams.get("training_type") != "grid")
+    model = ExploreThis(**model_args)
 
-    Returns:
-        ExploreThis: The loaded model.
-    """
-    if checkpoint_path is not None:
-        checkpoint = load_checkpoint(checkpoint_path, device)
-        # Retrieve the model hyperparameters as it could be the small model
-        hparams = checkpoint["hyper_parameters"]
-        # Filter only those hyperparameters that apply to the model itself
-        hparams = {
-            k: v
-            for k, v in hparams.items()
-            if k in set(inspect.signature(ExploreThis).parameters)
+    state_dict = replace_state_dict_key(dict(checkpoint["state_dict"]), "_orig_mod.", "")
+    if any(key.startswith("model.") for key in state_dict):
+        state_dict = {
+            key[len("model."):]: value
+            for key, value in state_dict.items()
+            if key.startswith("model.")
         }
-        # Create the uninitialized model
-        model = ExploreThis(**hparams)
-        # The PLExploreThis (LightningModule) state_dict contains the ExploreThis
-        # state_dict under the "model." prefix; remove the prefix to load it
-        state_dict = replace_state_dict_key(checkpoint["state_dict"], "model.", "")
-        model.load_state_dict(state_dict)
-    else:
-        model = ExploreThis()
+    model.load_state_dict(state_dict)
     return model.to(device).eval()
 
 
-def zeropad(spect: torch.Tensor, left: int = 0, right: int = 0):
-    """
-    Pads a tensor spectrogram matrix of shape (time x bins) with `left` frames in the beginning and `right` frames in the end.
-    """
-    if left == 0 and right == 0:
-        return spect
-    else:
-        return F.pad(spect, (0, 0, left, right), "constant", 0)
+def zeropad(spect: torch.Tensor, left: int = 0, right: int = 0) -> torch.Tensor:
+    """Pad a (time, mel bins) spectrogram with zeros."""
+    return F.pad(spect, (0, 0, left, right))
 
 
-def split_piece(
-    spect: torch.Tensor,
-    chunk_size: int,
-    border_size: int = 0,
-    avoid_short_end: bool = True,
-):
-    """
-    Split a tensor spectrogram matrix of shape (time x bins) into time chunks of `chunk_size` and return the chunks and starting positions.
-    The `border_size` is the number of frames assumed to be discarded in the predictions on either side (since the model was not trained on the input edges due to the max-pool in the loss).
-    To cater for this, the first and last chunk are padded by `border_size` on the beginning and end, respectively, and consecutive chunks overlap by `border_size`.
-    If `avoid_short_end` is true, the last chunk start is shifted left to ends at the end of the piece, therefore the last chunk can potentially overlap with previous chunks more than border_size, otherwise it will be a shorter segment.
-    If the piece is shorter than `chunk_size`, avoid_short_end is ignored and the piece is returned as a single shorter chunk.
+def split_piece(spect: torch.Tensor, chunk_size: int, overlap: int = 0):
+    """Split a spectrogram into overlapping chunks and pad the final chunk."""
+    if not 0 <= overlap < chunk_size:
+        raise ValueError("overlap must be smaller than chunk_size")
+    stride = chunk_size - overlap
+    starts = list(range(0, max(1, len(spect) - chunk_size + stride), stride))
 
-    Args:
-        spect (torch.Tensor): The input spectrogram tensor of shape (time x bins).
-        chunk_size (int): The size of the chunks to produce.
-        border_size (int, optional): The size of the border to overlap between chunks. Defaults to 6.
-        avoid_short_end (bool, optional): If True, the last chunk is shifted left to end at the end of the piece. Defaults to True.
-    """
-    # generate the start and end indices
-    starts = np.arange(
-        -border_size, len(spect) - border_size, chunk_size - 2 * border_size
-    )
-    if avoid_short_end and len(spect) > chunk_size - 2 * border_size:
-        # if we avoid short ends, move the last index to the end of the piece - (chunk_size - border_size)
-        starts[-1] = len(spect) - (chunk_size - border_size)
-    # generate the chunks
-
-    chunks = [
-        zeropad(
-            spect[max(start, 0) : min(start + chunk_size, len(spect))],
-            left=max(0, -start),
-            right=max(0, min(border_size, start + chunk_size - len(spect))),
-        )
-        for start in starts
-    ]
-
-    if chunks[-1].shape[0] < chunk_size:
-        chunks[-1] = zeropad(chunks[-1], right=chunk_size - chunks[-1].shape[0])
-
+    chunks = []
+    for start in starts:
+        chunk = spect[start : start + chunk_size]
+        chunks.append(zeropad(chunk, right=chunk_size - len(chunk)))
     return chunks, starts
 
 
@@ -127,70 +66,68 @@ def aggregate_tensor(
     chunk_size: int,
     device: str | torch.device,
     overlap_mode: str = "keep_last",
+    trim: int = 0,
 ) -> torch.Tensor:
-    res = torch.zeros(
-        size=(max(chunk_size, full_size), *chunks[0].shape[1:]),
-        device=device,
-        dtype=chunks[0].dtype,
+    """Merge chunks, excluding their internal edge regions."""
+    result = torch.zeros(
+        (full_size, *chunks[0].shape[1:]), device=device, dtype=chunks[0].dtype
     )
-
+    indices = range(len(chunks))
     if overlap_mode == "keep_first":
-        # process in reverse order, so predictions of earlier excerpts overwrite later ones
-        chunks = reversed(list(chunks))  # type: ignore
-        starts = reversed(list(starts))
+        indices = reversed(indices)
 
-    for start, chunk in zip(starts, chunks):
-        res[start : start + chunk_size] = chunk
+    for i in indices:
+        start = starts[i]
+        left = trim if i > 0 else 0
+        right = chunk_size - (trim if i < len(chunks) - 1 else 0)
+        right = min(right, full_size - start)
+        result[start + left : start + right] = chunks[i][left:right]
 
-    return res[:full_size]
+    return result
 
 
+@torch.inference_mode()
 def split_predict_aggregate(
     spect: torch.Tensor,
     chunk_size: int,
     overlap_mode: str,
     model: ExploreThis,
-    end_goal: str = "subgrid",  # grid or subgrid
+    end_goal: str = "subgrid",
 ) -> ModelOutput:
-    """
-    Function for pieces that are longer than the training length of the model.
-    Split the input piece into chunks, run the model on them, and aggregate the predictions.
-    The spect is supposed to be a torch tensor of shape (time x bins), i.e., unbatched, and the output is also unbatched.
+    """Predict a (time, mel bins) spectrogram in window-aligned chunks."""
+    if spect.ndim != 2 or len(spect) == 0:
+        raise ValueError("Expected a non-empty (time, mel bins) spectrogram")
+    window = model.grid_processor.window_size
+    if chunk_size <= 0 or chunk_size % window:
+        raise ValueError("chunk_size must be a positive multiple of the grid window size")
+    if overlap_mode not in ("keep_first", "keep_last"):
+        raise ValueError("Unknown overlap mode")
+    if end_goal not in ("grid", "subgrid"):
+        raise ValueError("end_goal must be 'grid' or 'subgrid'")
+    if end_goal == "subgrid" and not model.use_subgrid:
+        raise ValueError("Beat and downbeat prediction requires a subgrid checkpoint")
 
-    Args:
-        spect (torch.Tensor): the input piece
-        chunk_size (int): the length of the chunks
-        border_size (int): the size of the border that is discarded from the predictions
-        overlap_mode (str): how to handle overlaps between chunks
-        model (torch.nn.Module): the model to run
+    model.eval()
+    overlap = min(2 * window, chunk_size - window)
+    trim = max(1, overlap // 4) if overlap >= 2 else 0
+    chunks, starts = split_piece(spect, chunk_size, overlap)
 
-    Returns:
-        dict: the model framewise predictions for the hole piece as a dictionary containing 'beat' and 'downbeat' predictions.
-    """
-    # split the piece into chunks
-    chunks, starts = split_piece(spect, chunk_size, border_size=0, avoid_short_end=True)
+    def aggregate(values):
+        return aggregate_tensor(
+            values, starts, len(spect), chunk_size, spect.device, overlap_mode, trim
+        )
 
     if end_goal == "grid":
-        # run the model
-        pred_grid_chunks: list[GridOutput] = [
-            model.grid_forward(model.pre_grid_forward(chunk.unsqueeze(0).float()))[
-                0
-            ].squeeze(0)
+        masks = [
+            model.grid_forward(
+                model.pre_grid_forward(chunk.unsqueeze(0).float())
+            ).mask.squeeze(0)
             for chunk in chunks
         ]
-
-        g_mask: torch.Tensor = aggregate_tensor(
-            chunks=[p.mask for p in pred_grid_chunks],
-            starts=starts,  # type: ignore
-            full_size=spect.shape[0],
-            chunk_size=chunk_size,
-            device=spect.device,
-            overlap_mode=overlap_mode,
-        )
         return ModelOutput(
-            grid_features=None,  # type: ignore
-            grid_activations=None,  # type: ignore
-            grid_mask=g_mask,
+            grid_features=None,
+            grid_activations=None,
+            grid_mask=aggregate(masks),
             subgrid_features=None,
             beat_activation=None,
             beat_mask=None,
@@ -198,112 +135,116 @@ def split_predict_aggregate(
             downbeat_mask=None,
         )
 
-    pred_chunks: list[ModelOutput] = [
-        model.forward(chunk.unsqueeze(0).float()).squeeze(0) for chunk in chunks
-    ]
-
-    def aggregate(x):
-        return aggregate_tensor(
-            chunks=[getattr(p, x) for p in pred_chunks],  # type: ignore
-            starts=starts,  # type: ignore
-            full_size=spect.shape[0],
-            chunk_size=chunk_size,
-            device=spect.device,
-            overlap_mode=overlap_mode,
+    predictions = []
+    for chunk in chunks:
+        pred = model(chunk.unsqueeze(0).float())
+        predictions.append(
+            (
+                pred.grid_mask.squeeze(0),
+                pred.beat_activation.squeeze(0),
+                pred.beat_mask.squeeze(0),
+                pred.downbeat_activation.squeeze(0),
+                pred.downbeat_mask.squeeze(0),
+            )
         )
 
+    grid_mask, beat_activation, beat_mask, downbeat_activation, downbeat_mask = (
+        aggregate(list(values)) for values in zip(*predictions)
+    )
     return ModelOutput(
-        grid_features=None,  # type: ignore
-        grid_activations=None,  # type: ignore
-        grid_mask=aggregate("grid_mask"),
-        subgrid_features=None,  # type: ignore
-        beat_activation=aggregate("beat_activation"),
-        beat_mask=aggregate("beat_mask"),
-        downbeat_activation=aggregate("downbeat_activation"),
-        downbeat_mask=aggregate("downbeat_mask"),
+        grid_features=None,
+        grid_activations=None,
+        grid_mask=grid_mask,
+        subgrid_features=None,
+        beat_activation=beat_activation,
+        beat_mask=beat_mask,
+        downbeat_activation=downbeat_activation,
+        downbeat_mask=downbeat_mask,
     )
 
 
-# class Spect2Frames:
-#     """
-#     Class for extracting framewise beat and downbeat predictions (logits) from a spectrogram.
-#     """
+@torch.inference_mode()
+def predict_audio(
+    model: ExploreThis,
+    signal: np.ndarray,
+    sample_rate: int,
+    chunk_size: int = 1500,
+    *,
+    log_mel: LogMelSpect | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return beat and downbeat times from mono or channels-last audio.
 
-#     def __init__(self, checkpoint_path="final0", device="cpu", float16=False):
-#         super().__init__()
-#         self.device = torch.device(device)
-#         self.float16 = float16
-#         self.model = load_model(checkpoint_path, self.device)
+    Float samples use the usual [-1, 1] audio scale; integer PCM is normalized
+    by its dtype. An optional log_mel can be reused on the model's device.
+    """
+    if not model.use_subgrid:
+        raise ValueError("Beat and downbeat prediction requires a subgrid checkpoint")
 
-#     def spect2frames(self, spect):
-#         with torch.inference_mode():
-#             with torch.autocast(enabled=self.float16, device_type=self.device.type):
-#                 model_prediction = split_predict_aggregate(
-#                     spect=spect,
-#                     chunk_size=1500,
-#                     overlap_mode="keep_first",
-#                     # border_size=6,
-#                     model=self.model,
-#                 )
-#         return model_prediction["beat"].float(), model_prediction["downbeat"].float()
+    signal = np.asarray(signal)
+    if signal.ndim not in (1, 2) or signal.size == 0:
+        raise ValueError("Expected non-empty mono or channels-last audio")
+    if sample_rate <= 0:
+        raise ValueError("Sample rate must be positive")
 
-#     def __call__(self, spect):
-#         return self.spect2frames(spect)
+    if np.issubdtype(signal.dtype, np.signedinteger):
+        signal = signal.astype(np.float64) / float(-int(np.iinfo(signal.dtype).min))
+    elif np.issubdtype(signal.dtype, np.unsignedinteger):
+        midpoint = (int(np.iinfo(signal.dtype).max) + 1) / 2
+        signal = (signal.astype(np.float64) - midpoint) / midpoint
+    elif not np.issubdtype(signal.dtype, np.floating):
+        raise ValueError("Expected floating-point audio or integer PCM samples")
+    elif signal.dtype not in (np.float32, np.float64):
+        signal = signal.astype(np.float32)
 
+    if signal.ndim == 2:
+        signal = signal.mean(axis=1)
+    if not np.isfinite(signal).all():
+        raise ValueError("Audio contains non-finite samples")
+    if sample_rate != 22050:
+        signal = soxr.resample(signal, sample_rate, 22050)
+    if signal.size == 0:
+        return np.empty(0), np.empty(0)
 
-# class Audio2Frames(Spect2Frames):
-#     """
-#     Class for extracting framewise beat and downbeat predictions (logits) from an audio tensor.
-#     """
+    device = next(model.parameters()).device
+    waveform = torch.as_tensor(signal, dtype=torch.float32, device=device)
+    # Reflect padding requires more than n_fft / 2 samples.
+    if waveform.numel() <= 512:
+        waveform = F.pad(waveform, (0, 513 - waveform.numel()))
 
-#     def __init__(self, checkpoint_path="final0", device="cpu", float16=False):
-#         super().__init__(checkpoint_path, device, float16)
-#         self.spect = LogMelSpect(device=self.device)
-
-#     def signal2spect(self, signal, sr):
-#         if signal.ndim == 2:
-#             signal = signal.mean(1)
-#         elif signal.ndim != 1:
-#             raise ValueError(f"Expected 1D or 2D signal, got shape {signal.shape}")
-#         if sr != 22050:
-#             signal = soxr.resample(signal, in_rate=sr, out_rate=22050)
-#         signal = torch.tensor(signal, dtype=torch.float32, device=self.device)
-#         return self.spect(signal)
-
-#     def __call__(self, signal, sr):
-#         spect = self.signal2spect(signal, sr)
-#         return self.spect2frames(spect)
-
-
-# class Audio2Beats(Audio2Frames):
-#     """
-#     Class for extracting beat and downbeat positions (in seconds) from an audio tensor.
-
-#     Args:
-#         checkpoint_path (str): Path to the model checkpoint file. It can be a local path, a URL, or a key from the CHECKPOINT_URL dictionary. Default is "final0", which will load the model trained on all data except GTZAN with seed 0.
-#         device (str): Device to use for inference. Default is "cpu".
-#         float16 (bool): Whether to use half precision floating point arithmetic. Default is False.
-#         dbn (bool): Whether to use the madmom DBN for post-processing. Default is False.
-#     """
-
-#     def __init__(
-#         self, checkpoint_path="final0", device="cpu", float16=False, dbn=False
-#     ):
-#         super().__init__(checkpoint_path, device, float16)
-#         self.frames2beats = Postprocessor(type="dbn" if dbn else "minimal")
-
-#     def __call__(self, signal, sr):
-#         beat_logits, downbeat_logits = super().__call__(signal, sr)
-#         return self.frames2beats(beat_logits, downbeat_logits)
+    if log_mel is None:
+        log_mel = LogMelSpect(device=device)
+    spect = log_mel(waveform)
+    prediction = split_predict_aggregate(spect, chunk_size, "keep_first", model)
+    duration = len(signal) / 22050
+    beats = np.flatnonzero(prediction.beat_mask.cpu().numpy()) / 50.0
+    downbeats = np.flatnonzero(prediction.downbeat_mask.cpu().numpy()) / 50.0
+    return beats[beats < duration], downbeats[downbeats < duration]
 
 
-# class File2Beats(Audio2Beats):
-#     def __call__(self, audio_path):
-#         signal, sr = load_audio(audio_path)
-#         return super().__call__(signal, sr)
+def predict_file(
+    model: ExploreThis,
+    audio_path: str,
+    chunk_size: int = 1500,
+    *,
+    log_mel: LogMelSpect | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Load audio and return beats and downbeats in seconds."""
+    signal, sample_rate = load_audio(audio_path)
+    return predict_audio(model, signal, sample_rate, chunk_size, log_mel=log_mel)
 
 
-# class File2File(File2Beats):
-#     def __call__(self, audio_path, output_path):
-#         downbeats, beats = super().__call__(audio_path)
-#         save_beat_tsv(downbeats, beats, output_path)
+def main():
+    parser = argparse.ArgumentParser(description="Explore This! beat and downbeat inference")
+    parser.add_argument("audio", help="Input audio file")
+    parser.add_argument("--checkpoint", required=True, help="Local model checkpoint")
+    parser.add_argument("--output", required=True, help="Output .beats TSV path")
+    parser.add_argument("--device", default="cpu", help="PyTorch device (cpu or cuda)")
+    parser.add_argument("--chunk-size", type=int, default=1500, help="Frames per inference chunk")
+    args = parser.parse_args()
+    model = load_model(args.checkpoint, args.device)
+    beats, downbeats = predict_file(model, args.audio, args.chunk_size)
+    save_beat_tsv(beats, downbeats, args.output)
+
+
+if __name__ == "__main__":
+    main()

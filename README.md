@@ -1,41 +1,82 @@
 # Explore This!
 
-This is a fork of [Beat This!](https://github.com/CPJKU/beat_this). 
+Beat and downbeat tracking from audio using a learned tatum grid and subgrid. Based on [Explore This!](https://github.com/CPJKU/explore_this) and [Beat This!](https://github.com/CPJKU/beat_this).
 
-To run the code, follow the instructions for Beat This! about how to install all of the dependencies. 
+## Installation
 
-This is a slightly cleaned up version of the code that was used for our paper, though it should hopefully not affect reproducability. 
-If the cleaning accidentally broke something, the commit with hash 18906da44d2247b19829e0cf9a098bed6d42316f is the original.
+Python 3.10+ with matching PyTorch and TorchAudio builds for CPU or CUDA.
 
-
-## Training 
-The cross validation models in the paper were trained using (i=0,1,...,7)
-```
-python launch_scripts/train.py --name=final_crossval --logger=wandb --transformer-dim=256 --n-layers=3 --subgrid-transformer-layers=3 --grid-window-size=50 --subgrid-regularization-scale=0.1 --grid-regularization-weight=0.1 --grid-reg-phase-factor=3 --grid-reg-freq-scale=0.004 --subgrid-max-downbeat-meter=7 --subgrid-loss-scale=30 --fold=i
+```bash
+pip install .
 ```
 
-The full version were trained with (i=0,1,2)
+For the reference dependency versions:
+
+```bash
+pip install -r requirements.txt
+pip install --no-deps .
 ```
-python launch_scripts/train.py --name=final_0 --logger=wandb --transformer-dim=256 --n-layers=3 --subgrid-transformer-layers=3 --grid-window-size=50 --subgrid-regularization-scale=0.1 --grid-regularization-weight=0.1 --grid-reg-phase-factor=3 --grid-reg-freq-scale=0.004 --subgrid-max-downbeat-meter=7 --subgrid-loss-scale=30 --no-val --seed=i
+
+## Model weights
+
+[Download pretrained checkpoints](https://cloud.cp.jku.at/index.php/s/wAkMA2T6NjxJjTo). Use a full model checkpoint for beat and downbeat prediction. Load only trusted checkpoints.
+
+## Command line
+
+```bash
+explore-this song.wav --checkpoint model.ckpt --output song.beats
 ```
 
-## Trained models
-The weights for the cross validation and final models can be downloaded [here](https://cloud.cp.jku.at/index.php/s/wAkMA2T6NjxJjTo).  
-```notebooks/results.ipynb``` shows how the models can be loaded.  
+Use `--device cuda` for GPU inference. The output is a TSV file containing beat times in seconds and beat numbers (1 = downbeat). Audio formats depend on TorchAudio and SoundFile.
 
-## Implementation of the grid and subgrid
-This is the important part of this repository, and is what differs from Beat This. 
-```explore_this/model/grid.py``` and ```explore_this/model/subgrid.py``` contain the majority of the logic for the modules, and the rest is either in files imported by those or in ```explore_this/model/beat_tracker.py``` (which chains together the modules) or ```explore_this/model/pl_module.py``` (where the losses are applied).
+## Python API
 
-## Other differences
-During developement, we played around with artificial data to test the isolated grid module, and also wrote some code to visualize and analyze certain parts of the model. This auxiliary code is kept in ```explore_this/architecture_testing``` for inspiration, but is not referenced by the actual model or the launch scripts. 
+```python
+from explore_this.inference import load_model, predict_file
 
-In ```notebooks/results.ipynb```, we include the script that calculates all paper-referenced metrics on the different datasets using the models trained with the above scripts. We used this instead of the "compute_paper_metrics.py" used by Beat This as it simplifies analysis. 
+model = load_model("model.ckpt", device="cpu")
+beats, downbeats = predict_file(model, "song.wav")
+```
+
+Use `predict_audio(model, signal, sample_rate)` for mono or channels-last NumPy audio. Float samples use the usual [-1, 1] scale; integer PCM is normalized by dtype. Both functions return NumPy arrays of timestamps in seconds.
+
+Audio is resampled to 22050 Hz and converted to a 128-bin log-mel spectrogram at 50 frames per second. Inference uses overlapping, window-aligned chunks.
+
+### Batch inference
+
+Reuse the log-mel transform when processing multiple files:
+
+```python
+from explore_this.preprocessing import LogMelSpect
+
+log_mel = LogMelSpect(device="cpu")
+for audio_path in ["song1.wav", "song2.wav"]:
+    beats, downbeats = predict_file(model, audio_path, log_mel=log_mel)
+```
+
+Use the default transform settings and the model's device.
+
+### Viterbi decoding
+
+```python
+model.subgrid_processor.mask_method = "viterbi"
+model.subgrid_processor.viterbi_transition_prob = 0.3
+beats, downbeats = predict_file(model, "song.wav")
+```
+
+### Spectrogram inference
+
+```python
+from explore_this.inference import split_predict_aggregate
+
+prediction = split_predict_aggregate(spect, 1500, "keep_first", model, end_goal="grid")
+```
+
+The spectrogram has shape (time, 128) and is on the model's device. Chunk size is a positive multiple of the grid window size. Use `end_goal="grid"` for grid-only checkpoints or `end_goal="subgrid"` for beat and downbeat masks and activations from full checkpoints.
 
 ## License
-The code and the published model weights are released under the [MIT license](LICENSE). Note that some of the training files are fully copyrighted or under limited Creative Commons licenses, and it is up to the user to assess whether this may impact their use case.
 
-See https://github.com/CPJKU/beat_this/issues/18 for discussion on licensing of model weights.
+The code and published model weights are released under the [MIT license](LICENSE). See [training material licensing](https://github.com/CPJKU/beat_this/issues/18) for dataset licensing information.
 
 ## Cite
 ```

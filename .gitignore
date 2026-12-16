@@ -2,10 +2,9 @@ __pycache__/
 *.py[cod]
 *$py.class
 
-data/
 checkpoints/
-lightning_logs/
-wandb/
 .vscode/
 explore_this.egg-info/
 build/
+dist/
+.venv/
