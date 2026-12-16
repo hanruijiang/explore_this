@@ -22,26 +22,7 @@ class GridOutput:
 
 
 class WindowedGrid(nn.Module):
-    """
-    A module that transforms windowed latent tempo-phase representations into a time-dense activation.
-
-    Representations for one datapoint have the shape (W, C, 3) with W being the number of windows,
-    and C being the number of bins.
-
-    if x is the input:
-
-    - x[...,0] represent the bin probabilities.
-    - x[...,1] represent the bin adjustment, i.e. where in the bin the frequency is.
-    - x[...,2] represent phases, with a period of 1.
-
-    For every window and bin, an activation wave is calculated based on the frequency and phase.
-    The activation wave is a cosine wave mapped to [0, 1].
-    For each window the total activation wave is calculated as the weighted sum according to the probabilities.
-
-
-    A max-bin activation is also calculated in the same way, except that instead of weighted sum it only cares about the most probable bin in each window.
-    This max-bin activation is then used to create a binary grid-mask.
-    """
+    """Decode windowed tempo and phase features into activations, masks and waves."""
 
     def __init__(
         self,
@@ -57,12 +38,11 @@ class WindowedGrid(nn.Module):
         super().__init__()
         self.window_size = window_size
 
-        self.bins_per_octave = bins_per_octave
         self.bin_size = 2 ** (1 / bins_per_octave)
 
         self.n_bins = bins_per_octave * octaves
         bin_minimums = min_freq * 2 ** (
-            torch.arange(self.n_bins) / self.bins_per_octave
+            torch.arange(self.n_bins) / bins_per_octave
         )
         self.register_buffer("bin_minimums", bin_minimums, persistent=False)
         self.max_pool = nn.MaxPool1d(9, 1, 4)
@@ -142,8 +122,7 @@ class WindowedGrid(nn.Module):
         return mask.detach(), waves.detach()
 
     def forward(self, x: torch.Tensor) -> GridOutput:
-        # Assume features x is of shape (B, W, C, 3) and return something of shape (B, T)
-        # where W is the number of windows and C is self.n_bins
+        # x: (batch, windows, bins, 3)
         device = x.device
 
         expanded_window_size = self.window_size + self.half_crossfade_frames * 2
@@ -169,17 +148,13 @@ class WindowedGrid(nn.Module):
                 self.probabilities(x),
             )
 
-        # y : (B, W, C, t_1)
         y = torch.cos(frame_phase)
         y = (y + 1) / 2  # Transform y to [0, 1]
-        # y : (B, W, C, t_1)
 
         activation = torch.sum(y * self.probabilities(x)[..., None], dim=-2)
 
-        # activation : (B, W, t_1)
 
         activation = crossfade_windows(activation, self.half_crossfade_frames)
-        # activation : (B, T)
 
         return GridOutput(
             activation=activation,

@@ -3,19 +3,19 @@ import torch
 import torchaudio
 
 
-def load_audio(path, dtype="float64"):
-    """Read mono or channels-last audio and return its sample rate."""
+def load_audio(path):
+    """Read mono or channels-last float64 audio and its sample rate."""
     try:
         waveform, samplerate = torchaudio.load(path, channels_first=False)
     except Exception:
         import soundfile as sf
 
-        return sf.read(path, dtype=dtype)
+        return sf.read(path, dtype="float64")
 
     waveform = waveform.numpy()
     if waveform.ndim == 2 and waveform.shape[1] == 1:
         waveform = waveform[:, 0]
-    return np.asarray(waveform, dtype=dtype), samplerate
+    return np.asarray(waveform, dtype=np.float64), samplerate
 
 
 class LogMelSpect(torch.nn.Module):
@@ -48,6 +48,5 @@ class LogMelSpect(torch.nn.Module):
         self.log_multiplier = log_multiplier
 
     def forward(self, x):
-        """Input is a waveform as a monodimensional array of shape T,
-        output is a 2D log mel spectrogram of shape (F,128)."""
+        """Convert a mono waveform to a (time, mel bins) log-mel spectrogram."""
         return torch.log1p(self.log_multiplier * self.spect_class(x).T)

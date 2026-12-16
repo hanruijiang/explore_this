@@ -25,13 +25,12 @@ class BeatSubgrid(nn.Module):
         self,
         max_beat_meter: int = 4,
         max_downbeat_meter: int = 7,
-        mask_method: Literal["threshold"] | Literal["viterbi"] = "threshold",
+        mask_method: Literal["threshold", "viterbi"] = "threshold",
         mask_threshold=0.5,
         viterbi_transition_prob=0.1,
     ) -> None:
         super().__init__()
 
-        # Calculate size
         beat_space_size = space_size(max_beat_meter)
         beat_indices = torch.arange(beat_space_size)
         advanced_beat_indices = advance_index(beat_indices)
@@ -66,7 +65,7 @@ class BeatSubgrid(nn.Module):
 
         self.mask_method = mask_method
         self.mask_threshold = mask_threshold
-        self.viterbi_transition_prob = max(viterbi_transition_prob, 1e-9)
+        self.viterbi_transition_prob = viterbi_transition_prob
 
     def _activations(self, x: Tensor, mask: Tensor) -> tuple[Tensor, Tensor]:
         probs = x.softmax(dim=-1)
@@ -85,14 +84,17 @@ class BeatSubgrid(nn.Module):
             return beat > self.mask_threshold, downbeat > self.mask_threshold
 
         elif self.mask_method == "viterbi":
-            # Transfer next_index to a transition matrix
+            prob = float(self.viterbi_transition_prob)
+            if not 0.0 <= prob <= 1.0:
+                raise ValueError("viterbi_transition_prob must be in [0, 1]")
+            prob = max(prob, 1e-9)
+
             transitions = torch.zeros(
                 (self.input_size, self.input_size), device=x.device
             )
             transitions[torch.arange(self.input_size, device=x.device), self.next_index] = 1
             transitions = (
-                transitions * (1 - self.viterbi_transition_prob)
-                + self.viterbi_transition_prob / self.input_size
+                transitions * (1 - prob) + prob / self.input_size
             ).log()
 
             b_res = torch.zeros_like(grid_mask)

@@ -14,7 +14,6 @@ from torch import Tensor, nn
 from explore_this.model import roformer
 from explore_this.model.grid import GridOutput, WindowedGrid
 from explore_this.model.subgrid import BeatSubgrid, SubgridOutput
-from explore_this.utils import replace_state_dict_key
 
 
 @dataclass
@@ -30,23 +29,7 @@ class ModelOutput:
 
 
 class ExploreThis(nn.Module):
-    """
-    A neural network model for beat tracking. It is composed of three main components:
-    - a frontend that processes the input spectrogram,
-    - a series of transformer blocks that process the output of the frontend,
-    - a head that produces the final beat and downbeat predictions.
-
-    Args:
-        spect_dim (int): The dimension of the input spectrogram (default: 128).
-        transformer_dim (int): The dimension of the main transformer blocks (default: 512).
-        ff_mult (int): The multiplier for the feed-forward dimension in the transformer blocks (default: 4).
-        n_layers (int): The number of transformer blocks (default: 6).
-        head_dim (int): The dimension of each attention head for the partial transformers in the frontend and the transformer blocks (default: 32).
-        stem_dim (int): The out dimension of the stem convolutional layer (default: 32).
-        dropout (dict): A dictionary specifying the dropout rates for different parts of the model
-            (default: {"frontend": 0.1, "transformer": 0.2}).
-        partial_transformers (bool): Whether to include partial frequency- and time-transformers in the frontend (default: True)
-    """
+    """Beat and downbeat tracker using a learned grid and subgrid."""
 
     def __init__(
         self,
@@ -58,19 +41,17 @@ class ExploreThis(nn.Module):
         stem_dim: int = 32,
         dropout: dict | None = None,
         partial_transformers: bool = True,
-        # Grid stuff
+        # Grid
         grid_window_size: int = 50,
         # Minimum grid frequency in peaks per frame.
         grid_min_freq: float = 0.01,
         grid_bins_per_octave: int = 3,
         grid_half_crossfade_frames: int = 4,
-        # Subgrid stuff
+        # Subgrid
         use_subgrid: bool = True,
         subgrid_transformer_layers=3,
         max_subgrid_meter: int = 4,
         max_subgrid_downbeat_meter: int = 15,
-        kaiming_init_grid=True,
-        kaiming_grid_last_factor=0.01,
     ):
         super().__init__()
         if dropout is None:
@@ -79,11 +60,9 @@ class ExploreThis(nn.Module):
         # shared rotary embedding for frontend blocks and transformer blocks
         rotary_embed = RotaryEmbedding(head_dim)
 
-        # create the frontend
-        # - stem
+        # Frontend
         stem = self.make_stem(spect_dim, stem_dim)
         spect_dim //= 4  # frequencies were convolved with stride 4
-        # - three frontend blocks
         frontend_blocks = []
         dim = stem_dim
         for _ in range(3):
@@ -100,14 +79,12 @@ class ExploreThis(nn.Module):
             dim *= 2
             spect_dim //= 2  # frequencies were convolved with stride 2
         frontend_blocks = nn.Sequential(*frontend_blocks)
-        # - linear projection to transformer dimensionality
         concat = Rearrange("b c f t -> b t (c f)")
         linear = nn.Linear(dim * spect_dim, transformer_dim)
         self.frontend = nn.Sequential(
             OrderedDict(stem=stem, blocks=frontend_blocks, concat=concat, linear=linear)
         )
 
-        # create the transformer blocks
         assert transformer_dim % head_dim == 0, (
             "transformer_dim must be divisible by head_dim"
         )
@@ -125,7 +102,6 @@ class ExploreThis(nn.Module):
             norm_output=True,
         )
 
-        # Create grid
         self.grid_processor = WindowedGrid(
             window_size=grid_window_size,
             min_freq=grid_min_freq,
@@ -138,7 +114,6 @@ class ExploreThis(nn.Module):
             input_channels=transformer_dim,
         )
 
-        # Create subgrid
         if use_subgrid:
             self.subgrid_block = SubgridBlock(
                 max_beat_meter=max_subgrid_meter,
@@ -154,11 +129,6 @@ class ExploreThis(nn.Module):
 
             self.subgrid_processor = self.subgrid_block.subgrid_processor
 
-        # init all weights
-        with torch.no_grad():
-            self.apply(self._init_weights)
-            if kaiming_init_grid:
-                self.grid_block.init_weights(kaiming_grid_last_factor)
 
     @staticmethod
     def make_stem(spect_dim: int, stem_dim: int) -> nn.Module:
@@ -216,25 +186,10 @@ class ExploreThis(nn.Module):
                     padding=(0, 1),
                     bias=False,
                 ),
-                # out_channels : 64, 128, 256
-                # freqs : 16, 8, 4 (due to the stride=2)
                 norm=nn.BatchNorm2d(out_dim),
                 activation=nn.GELU(),
             )
         )
-
-    @staticmethod
-    def _init_weights(module: nn.Module):
-        if isinstance(module, (nn.Linear, nn.Conv1d)):
-            torch.nn.init.normal_(module.weight, mean=0.0, std=0.02)
-            if module.bias is not None:
-                torch.nn.init.zeros_(module.bias)
-        elif isinstance(module, nn.Conv2d):
-            torch.nn.init.kaiming_normal_(
-                module.weight, mode="fan_out", nonlinearity="relu"
-            )
-            if module.bias is not None:
-                torch.nn.init.zeros_(module.bias)
 
     def pre_grid_forward(self, x: Tensor) -> Tensor:
         return self.transformer_blocks(self.frontend(x))
@@ -272,11 +227,6 @@ class ExploreThis(nn.Module):
             downbeat_mask=z.downbeat_mask,
             subgrid_features=z.features,
         )
-
-    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
-        # remove _orig_mod prefixes for compiled models
-        state_dict = replace_state_dict_key(state_dict, "_orig_mod.", "")
-        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
 
 
 class PartialFTTransformer(nn.Module):
@@ -335,65 +285,25 @@ class GridBlock(nn.Module):
         self,
         grid_processor: WindowedGrid,
         input_channels,
-        hidden_size=50,
-        n_layers=3,
     ) -> None:
         super().__init__()
         self.window_size = grid_processor.window_size
         self.grid_processor = grid_processor
-        r1 = Rearrange("b (w t) ch -> b w (t ch)", t=self.window_size)
-        r2 = Rearrange("b w (c three) -> b w c three", three=3)
-
-        if n_layers == 1:
-            self.layers = nn.Sequential(
-                r1,
-                nn.Linear(
-                    self.window_size * input_channels,
-                    self.grid_processor.n_bins * 3,
-                ),
-                r2,
-                self.grid_processor,
-            )
-        elif n_layers > 1:
-            self.layers = nn.Sequential(
-                r1,
-                nn.Linear(
-                    self.window_size * input_channels,
-                    hidden_size,
-                ),
+        self.layers = nn.Sequential(
+            Rearrange("b (w t) ch -> b w (t ch)", t=self.window_size),
+            nn.Linear(self.window_size * input_channels, 50),
+            nn.GELU(),
+            nn.Sequential(
+                nn.Linear(50, 50),
                 nn.GELU(),
-                *[
-                    nn.Sequential(
-                        nn.Linear(hidden_size, hidden_size),
-                        nn.GELU(),
-                    )
-                    for _ in range(n_layers - 2)
-                ],
-                nn.Linear(
-                    hidden_size,
-                    self.grid_processor.n_bins * 3,
-                ),
-                r2,
-                self.grid_processor,
-            )
-        else:
-            raise ValueError(f"{n_layers=} is not a valid number")
-
-    def init_weights(self, factor):
-        def _init(module):
-            if isinstance(module, nn.Linear):
-                torch.nn.init.kaiming_normal_(
-                    module.weight, mode="fan_in", nonlinearity="relu"
-                )
-                if module.bias is not None:
-                    torch.nn.init.zeros_(module.bias)
-
-        self.apply(_init)
-        self.layers[-3].weight.mul_(factor)  # type: ignore # Final linear layer
+            ),
+            nn.Linear(50, self.grid_processor.n_bins * 3),
+            Rearrange("b w (c three) -> b w c three", three=3),
+            self.grid_processor,
+        )
 
     def forward(self, x) -> GridOutput:
-        y = self.layers(x)
-        return y
+        return self.layers(x)
 
 
 class SubgridBlock(nn.Module):
@@ -438,15 +348,11 @@ class SubgridBlock(nn.Module):
         mask: torch.Tensor,  # B,T
         mask_waves: torch.Tensor,  # B,T,2
     ) -> SubgridOutput:
-        # B,T,3
         full_grid_signal = torch.concat((mask[..., None].float(), mask_waves), dim=-1)
-        # B,T,C
         extra = self.grid_embedding(full_grid_signal)
-        # B,T,C
         x = signal + extra
         x = self.transformer(x)
 
         x = self.final_projection(x)
 
-        y = self.subgrid_processor.forward(x, mask)
-        return y
+        return self.subgrid_processor(x, mask)

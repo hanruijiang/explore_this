@@ -21,7 +21,6 @@ def _C_inv_floored(x: torch.Tensor) -> torch.Tensor:
 
 
 def get_state(index: torch.Tensor) -> torch.Tensor:
-    # Assume x is integer tensor of shape P
     meter = _C_inv_floored(index)  # 0 indexed meter
     base_size = _C(meter)
     phase = index - base_size
@@ -29,9 +28,7 @@ def get_state(index: torch.Tensor) -> torch.Tensor:
 
 
 def get_index(state: torch.Tensor) -> torch.Tensor:
-    # Left inverse of get_state
-    # Undefined behaviour for impossible values for x
-    # Assume x is integer tensor of shape P x 2
+    # state: (..., 2)
     meters = state[..., 0] - 1
     phases = state[..., 1] - 1
     return _C(meters) + phases

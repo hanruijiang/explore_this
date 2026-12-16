@@ -11,9 +11,9 @@ from explore_this.preprocessing import LogMelSpect, load_audio
 from explore_this.utils import replace_state_dict_key, save_beat_tsv
 
 
-def load_checkpoint(checkpoint_path: str, device: str | torch.device = "cpu") -> dict:
-    """Load a trusted model checkpoint."""
-    return torch.load(checkpoint_path, map_location=device, weights_only=False)
+def load_checkpoint(checkpoint_path: str) -> dict:
+    """Load a trusted checkpoint on CPU."""
+    return torch.load(checkpoint_path, map_location="cpu", weights_only=False)
 
 
 def load_model(checkpoint_path: str | None, device: str | torch.device = "cpu") -> ExploreThis:
@@ -40,11 +40,6 @@ def load_model(checkpoint_path: str | None, device: str | torch.device = "cpu") 
     return model.to(device).eval()
 
 
-def zeropad(spect: torch.Tensor, left: int = 0, right: int = 0) -> torch.Tensor:
-    """Pad a (time, mel bins) spectrogram with zeros."""
-    return F.pad(spect, (0, 0, left, right))
-
-
 def split_piece(spect: torch.Tensor, chunk_size: int, overlap: int = 0):
     """Split a spectrogram into overlapping chunks and pad the final chunk."""
     if not 0 <= overlap < chunk_size:
@@ -55,7 +50,7 @@ def split_piece(spect: torch.Tensor, chunk_size: int, overlap: int = 0):
     chunks = []
     for start in starts:
         chunk = spect[start : start + chunk_size]
-        chunks.append(zeropad(chunk, right=chunk_size - len(chunk)))
+        chunks.append(F.pad(chunk, (0, 0, 0, chunk_size - len(chunk))))
     return chunks, starts
 
 
@@ -98,8 +93,11 @@ def split_predict_aggregate(
     if spect.ndim != 2 or len(spect) == 0:
         raise ValueError("Expected a non-empty (time, mel bins) spectrogram")
     window = model.grid_processor.window_size
-    if chunk_size <= 0 or chunk_size % window:
-        raise ValueError("chunk_size must be a positive multiple of the grid window size")
+    if chunk_size < 2 * window or chunk_size % window:
+        raise ValueError(
+            "chunk_size must be a multiple of the grid window size "
+            "and at least two windows long"
+        )
     if overlap_mode not in ("keep_first", "keep_last"):
         raise ValueError("Unknown overlap mode")
     if end_goal not in ("grid", "subgrid"):

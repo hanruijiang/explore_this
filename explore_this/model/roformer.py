@@ -9,16 +9,6 @@ from einops import rearrange
 from torch import nn
 from torch.nn import Module, ModuleList
 
-# helper functions
-
-
-def exists(val):
-    return val is not None
-
-
-# norm
-
-
 class RMSNorm(Module):
     def __init__(self, size, dim=-1):
         super().__init__()
@@ -30,9 +20,6 @@ class RMSNorm(Module):
 
     def forward(self, x):
         return F.normalize(x, dim=self.dim) * self.scale * self.gamma
-
-
-# feedforward
 
 
 class FeedForward(Module):
@@ -56,9 +43,6 @@ class FeedForward(Module):
 
     def forward(self, x):
         return self.net(x)
-
-
-# attention
 
 
 class Attend(nn.Module):
@@ -105,7 +89,7 @@ class Attention(Module):
             self.to_qkv(x), "b n (qkv h d) -> qkv b h n d", qkv=3, h=self.heads
         )
 
-        if exists(self.rotary_embed):
+        if self.rotary_embed is not None:
             q = self.rotary_embed.rotate_queries_or_keys(q)
             k = self.rotary_embed.rotate_queries_or_keys(k)
 
@@ -116,9 +100,6 @@ class Attention(Module):
 
         out = rearrange(out, "b h n d -> b n (h d)")
         return self.to_out(out)
-
-
-# Roformer
 
 
 class Transformer(Module):

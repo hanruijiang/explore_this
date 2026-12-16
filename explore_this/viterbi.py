@@ -14,10 +14,8 @@ def viterbi(x: torch.Tensor, transitions: torch.Tensor):
 
     backpointer = torch.zeros((T, C), dtype=torch.long, device=device)
 
-    # init
     V_prev = x[0, :]
 
-    # recursion
     for t in range(1, T):
         # (C_prev, C_curr)
         scores = V_prev[:, None] + transitions  # shape (C, C)
@@ -29,10 +27,8 @@ def viterbi(x: torch.Tensor, transitions: torch.Tensor):
 
         backpointer[t, :] = best_states
 
-    # backtracking
     path = torch.zeros(T, dtype=torch.long, device=device)
 
-    # last state
     path[T - 1] = torch.argmax(V_prev)
 
     for t in reversed(range(T - 1)):

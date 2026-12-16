@@ -5,23 +5,11 @@ import numpy as np
 
 
 def infer_beat_numbers(beats: np.ndarray, downbeats: np.ndarray) -> np.ndarray:
-    """
-    From beat and downbeat times, infer a number for each beat such that each downbeat
-    is associated with a 1 and beats in between are counted upwards.
-    The function requires that all downbeats are also listed as beats.
-
-    Args:
-        beats (numpy.ndarray): Array of beat positions in seconds (including downbeats).
-        downbeats (numpy.ndarray): Array of downbeat positions in seconds.
-
-    Returns:
-        numbers (numpy.ndarray): Array of integer beat numbers.
-    """
-    # check if all downbeats are beats
+    """Number beats within each measure, starting at 1 for downbeats."""
     if not np.all(np.isin(downbeats, beats)):
         raise ValueError("Not all downbeats are beats.")
 
-    # handle pickup measure, by considering the beat count of the first full measure
+    # Infer pickup numbering from the first full measure.
     if len(downbeats) >= 2:
         # find the number of beats between the first two downbeats
         first_downbeat, second_downbeat = np.searchsorted(beats, downbeats[:2])
@@ -52,30 +40,13 @@ def infer_beat_numbers(beats: np.ndarray, downbeats: np.ndarray) -> np.ndarray:
 
 
 def save_beat_tsv(beats: np.ndarray, downbeats: np.ndarray, outpath: str) -> None:
-    """
-    Save beat information to a tab-separated file in the standard .beats format:
-    each line has a time in seconds, a tab, and a beat number (1 = downbeat).
-    The function requires that all downbeats are also listed as beats.
-
-    Args:
-        beats (numpy.ndarray): Array of beat positions in seconds (including downbeats).
-        downbeats (numpy.ndarray): Array of downbeat positions in seconds.
-        outpath (str): Path to the output TSV file.
-
-    Returns:
-        None
-    """
-    # infer beat numbers
+    """Write beat times and measure-relative beat numbers as TSV."""
     numbers = infer_beat_numbers(beats, downbeats)
 
     # write the beat file
     Path(outpath).parent.mkdir(parents=True, exist_ok=True)
-    try:
-        with open(outpath, "w") as f:
-            f.writelines(f"{beat}\t{number}\n" for beat, number in zip(beats, numbers))
-    except KeyboardInterrupt:
-        Path(outpath).unlink(missing_ok=True)  # avoid half-written files
-        raise
+    with open(outpath, "w") as f:
+        f.writelines(f"{beat}\t{number}\n" for beat, number in zip(beats, numbers))
 
 
 def replace_state_dict_key(state_dict: dict, old: str, new: str):
