@@ -1,15 +1,6 @@
-import torch
+"""Map (meter, phase) states to consecutive indices."""
 
-"""
-A file for creating a canonical mapping between integers and integer-pairs (called states).
-ORDERING: (meter, phase)
-0: 1.1 
-1: 2.1 
-2: 2.2 
-3: 3.1 
-4: 3.2 
-5: 3.3
-"""
+import torch
 
 
 def _C(x: int | torch.Tensor) -> int | torch.Tensor:
@@ -35,7 +26,7 @@ def get_index(state: torch.Tensor) -> torch.Tensor:
 
 
 def space_size(max_meter: int) -> int:
-    return _C(max_meter)  # type: ignore
+    return _C(max_meter)
 
 
 def advance_state(x: torch.Tensor) -> torch.Tensor:

@@ -1,8 +1,6 @@
-# Reference inference environment
 einops==0.8.0
 numpy==1.26.4
 rotary_embedding_torch==0.6.4
-soxr==0.3.7
 torch==2.3.1
 torchaudio==2.3.1
 soundfile==0.13.1

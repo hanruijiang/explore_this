@@ -9,14 +9,10 @@ def infer_beat_numbers(beats: np.ndarray, downbeats: np.ndarray) -> np.ndarray:
     if not np.all(np.isin(downbeats, beats)):
         raise ValueError("Not all downbeats are beats.")
 
-    # Infer pickup numbering from the first full measure.
     if len(downbeats) >= 2:
-        # find the number of beats between the first two downbeats
         first_downbeat, second_downbeat = np.searchsorted(beats, downbeats[:2])
         beats_in_first_measure = second_downbeat - first_downbeat
-        # find the number of beats before the first downbeat
         pickup_beats = first_downbeat
-        # derive where to start counting
         if pickup_beats < beats_in_first_measure:
             start_counter = beats_in_first_measure - pickup_beats
         else:
@@ -24,7 +20,6 @@ def infer_beat_numbers(beats: np.ndarray, downbeats: np.ndarray) -> np.ndarray:
     else:
         start_counter = 1
 
-    # assemble the beat numbers
     numbers = []
     counter = start_counter
     downbeats = chain(downbeats, [-1])
@@ -43,7 +38,6 @@ def save_beat_tsv(beats: np.ndarray, downbeats: np.ndarray, outpath: str) -> Non
     """Write beat times and measure-relative beat numbers as TSV."""
     numbers = infer_beat_numbers(beats, downbeats)
 
-    # write the beat file
     Path(outpath).parent.mkdir(parents=True, exist_ok=True)
     with open(outpath, "w") as f:
         f.writelines(f"{beat}\t{number}\n" for beat, number in zip(beats, numbers))
@@ -51,7 +45,7 @@ def save_beat_tsv(beats: np.ndarray, downbeats: np.ndarray, outpath: str) -> Non
 
 def replace_state_dict_key(state_dict: dict, old: str, new: str):
     """Replaces `old` in all keys of `state_dict` with `new`."""
-    keys = list(state_dict.keys())  # take snapshot of the keys
+    keys = list(state_dict)
     for key in keys:
         if old in key:
             state_dict[key.replace(old, new)] = state_dict.pop(key)

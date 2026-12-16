@@ -9,17 +9,15 @@ from einops import rearrange
 from torch import nn
 from torch.nn import Module, ModuleList
 
+
 class RMSNorm(Module):
-    def __init__(self, size, dim=-1):
+    def __init__(self, size):
         super().__init__()
         self.scale = size**0.5
-        if dim >= 0:
-            raise ValueError(f"dim must be negative, got {dim}")
-        self.gamma = nn.Parameter(torch.ones((size,) + (1,) * (abs(dim) - 1)))
-        self.dim = dim
+        self.gamma = nn.Parameter(torch.ones(size))
 
     def forward(self, x):
-        return F.normalize(x, dim=self.dim) * self.scale * self.gamma
+        return F.normalize(x, dim=-1) * self.scale * self.gamma
 
 
 class FeedForward(Module):
@@ -27,33 +25,20 @@ class FeedForward(Module):
         self,
         dim,
         mult=4,
-        dropout=0.0,
     ):
         super().__init__()
         dim_inner = int(dim * mult)
-        self.activation = nn.GELU()
         self.net = nn.Sequential(
             RMSNorm(dim),
             nn.Linear(dim, dim_inner),
-            self.activation,
-            nn.Dropout(dropout),
+            nn.GELU(),
+            nn.Identity(),
             nn.Linear(dim_inner, dim),
-            nn.Dropout(dropout),
+            nn.Identity(),
         )
 
     def forward(self, x):
         return self.net(x)
-
-
-class Attend(nn.Module):
-    def __init__(self, dropout=0.0):
-        super().__init__()
-        self.dropout = dropout
-
-    def forward(self, q, k, v):
-        return F.scaled_dot_product_attention(
-            q, k, v, dropout_p=self.dropout if self.training else 0.0
-        )
 
 
 class Attention(Module):
@@ -62,7 +47,6 @@ class Attention(Module):
         dim,
         heads=8,
         dim_head=64,
-        dropout=0.0,
         rotary_embed=None,
     ):
         super().__init__()
@@ -71,7 +55,6 @@ class Attention(Module):
 
         self.rotary_embed = rotary_embed
 
-        self.attend = Attend(dropout=dropout)
 
         self.norm = RMSNorm(dim)
         self.to_qkv = nn.Linear(dim, dim_inner * 3, bias=False)
@@ -79,7 +62,7 @@ class Attention(Module):
         self.to_gates = nn.Linear(dim, heads)
 
         self.to_out = nn.Sequential(
-            nn.Linear(dim_inner, dim, bias=False), nn.Dropout(dropout)
+            nn.Linear(dim_inner, dim, bias=False), nn.Identity()
         )
 
     def forward(self, x):
@@ -93,7 +76,7 @@ class Attention(Module):
             q = self.rotary_embed.rotate_queries_or_keys(q)
             k = self.rotary_embed.rotate_queries_or_keys(k)
 
-        out = self.attend(q, k, v)
+        out = F.scaled_dot_product_attention(q, k, v)
 
         gates = self.to_gates(x)
         out = out * rearrange(gates, "b n h -> b h n 1").sigmoid()
@@ -110,17 +93,14 @@ class Transformer(Module):
         depth,
         dim_head=32,
         heads=16,
-        attn_dropout=0.1,
-        ff_dropout=0.1,
         ff_mult=4,
-        norm_output=True,
         rotary_embed=None,
     ):
         super().__init__()
         self.layers = ModuleList([])
 
         for _ in range(depth):
-            ff = FeedForward(dim=dim, mult=ff_mult, dropout=ff_dropout)
+            ff = FeedForward(dim=dim, mult=ff_mult)
             self.layers.append(
                 ModuleList(
                     [
@@ -128,7 +108,6 @@ class Transformer(Module):
                             dim=dim,
                             dim_head=dim_head,
                             heads=heads,
-                            dropout=attn_dropout,
                             rotary_embed=rotary_embed,
                         ),
                         ff,
@@ -136,7 +115,7 @@ class Transformer(Module):
                 )
             )
 
-        self.norm = RMSNorm(dim) if norm_output else nn.Identity()
+        self.norm = RMSNorm(dim)
 
     def forward(self, x):
         for attn, ff in self.layers:

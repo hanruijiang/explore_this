@@ -1,28 +1,19 @@
 from dataclasses import dataclass
 
 import torch
+import torch.nn.functional as F
 from einops import rearrange
 from torch import nn
 
 
-
 @dataclass
 class GridOutput:
-    # B x T
-    activation: torch.Tensor
-
-    # B x W x C x 3 (w is window, c is bin)
-    features: torch.Tensor
-
-    # B x T
     mask: torch.Tensor
-
-    # B x T x 2 (cos, sin)
     waves: torch.Tensor
 
 
 class WindowedGrid(nn.Module):
-    """Decode windowed tempo and phase features into activations, masks and waves."""
+    """Decode tempo and phase into a tatum mask and periodic waves."""
 
     def __init__(
         self,
@@ -30,181 +21,54 @@ class WindowedGrid(nn.Module):
         min_freq: float,
         bins_per_octave: int = 3,
         octaves: int = 4,
-        half_crossfade_frames=0,
         wave_smoothing_sigma=3,
         wave_smoothing_kernel_size=15,
-    ) -> None:
-
+    ):
         super().__init__()
         self.window_size = window_size
-
         self.bin_size = 2 ** (1 / bins_per_octave)
-
         self.n_bins = bins_per_octave * octaves
         bin_minimums = min_freq * 2 ** (
             torch.arange(self.n_bins) / bins_per_octave
         )
         self.register_buffer("bin_minimums", bin_minimums, persistent=False)
         self.max_pool = nn.MaxPool1d(9, 1, 4)
-        self.half_crossfade_frames = half_crossfade_frames
-
-        assert wave_smoothing_kernel_size % 2 == 1
-
-        kernel = _make_gaussian_kernel(
-            2, wave_smoothing_kernel_size, wave_smoothing_sigma
+        self.register_buffer(
+            "wave_smoothing_kernel",
+            _make_gaussian_kernel(2, wave_smoothing_kernel_size, wave_smoothing_sigma),
+            persistent=False,
         )
-
-        self.register_buffer("wave_smoothing_kernel", kernel, persistent=False)
         self.wave_smoothing_padding = wave_smoothing_kernel_size // 2
 
-    @staticmethod
-    def probabilities(x):
-        # ..., 3 -> ...
-        return torch.softmax(x[..., 0], dim=-1)
-
-    def adjustments(self, x):
-        # ..., 3 -> ...
-        return 1 + torch.sigmoid(x[..., 1]) * (self.bin_size - 1)
-
-    @staticmethod
-    def phases(x):
-        # ..., 3 -> ...
-        return x[..., 2]
-
-    def bin_frequencies(self, x):
-        """Frequencies in peak/frame"""
-        # ..., 3 -> ...
-        return self.bin_minimums * self.adjustments(x)
-
-    def _compute_mask_and_waves(
-        self,
-        frame_phase: torch.Tensor,
-        probabilities: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """
-        Takes the (B, W, C, t) frame_phase tensor and (B, W, C) probabilities.
-
-        Returns (B, T) mask and (B, T, 2) waves.
-        """
-
-        device = frame_phase.device
-
-        # ml_bin : (B, W)
-        ml_bin = probabilities.argmax(dim=-1)
-
-        b = torch.arange(ml_bin.shape[0], device=device)[:, None]  # (B,1)
-        w = torch.arange(ml_bin.shape[1], device=device)[None, :]  # (1,W)
-
-        ml_bin_phase = frame_phase[b, w, ml_bin, :]
-        cos_waves = torch.cos(ml_bin_phase)
-        cos_waves = crossfade_windows(cos_waves, 0)
-
-        sin_waves = torch.sin(ml_bin_phase)
-        sin_waves = crossfade_windows(sin_waves, 0)
-
-        # B x 2 x T
-        waves = torch.stack([cos_waves, sin_waves], dim=-2)
-
-        waves = torch.nn.functional.conv1d(
-            waves,
-            self.wave_smoothing_kernel,
-            padding=self.wave_smoothing_padding,
-            groups=2,
-        )
-        waves = waves.transpose(-1, -2)
-
-        ml_bin_cosine = waves[..., 0]
-        mask = ml_bin_cosine == self.max_pool(ml_bin_cosine)
-
-        mask[:, 0] = 0
-        mask[:, -1] = 0
-
-        return mask.detach(), waves.detach()
-
     def forward(self, x: torch.Tensor) -> GridOutput:
-        # x: (batch, windows, bins, 3)
-        device = x.device
+        # (batch, windows, bins, 3)
+        best_bin = x[..., 0].argmax(dim=-1)
+        features = x.gather(
+            -2, best_bin[..., None, None].expand(-1, -1, 1, 3)
+        ).squeeze(-2)
 
-        expanded_window_size = self.window_size + self.half_crossfade_frames * 2
-
-        with torch.autocast(device_type=x.device.type, enabled=False):
-            frame_phase = (
-                (
-                    (
-                        torch.arange(expanded_window_size, device=device)
-                        - self.half_crossfade_frames
-                    )
-                    * self.bin_frequencies(x)[..., None]
-                    + self.phases(x)[..., None]
-                )
-                * 2
-                * torch.pi
-            )
-            mask, waves = self._compute_mask_and_waves(
-                frame_phase[
-                    ...,
-                    self.half_crossfade_frames : (-self.half_crossfade_frames or None),
-                ],
-                self.probabilities(x),
-            )
-
-        y = torch.cos(frame_phase)
-        y = (y + 1) / 2  # Transform y to [0, 1]
-
-        activation = torch.sum(y * self.probabilities(x)[..., None], dim=-2)
-
-
-        activation = crossfade_windows(activation, self.half_crossfade_frames)
-
-        return GridOutput(
-            activation=activation,
-            features=x,
-            mask=mask,
-            waves=waves,
+        frequency = self.bin_minimums[best_bin] * (
+            1 + features[..., 1].sigmoid() * (self.bin_size - 1)
         )
+        frames = torch.arange(self.window_size, device=x.device)
+        phase = (frames * frequency[..., None] + features[..., 2, None]) * (2 * torch.pi)
+        phase = rearrange(phase, "b w t -> b (w t)")
 
+        waves = torch.stack((phase.cos(), phase.sin()), dim=1)
+        waves = F.conv1d(
+            waves, self.wave_smoothing_kernel,
+            padding=self.wave_smoothing_padding, groups=2,
+        ).transpose(1, 2)
 
-def crossfade_windows(x, edge_influence):
-    """Combine adjacent windows with linear crossfades."""
-
-    if edge_influence == 0:
-        return rearrange(x, "b w t -> b (w t)")
-
-    x = x.clone()
-    B, W, t_w = x.shape
-
-    fade_duration = 2 * edge_influence
-
-    fadein = torch.ones(size=(t_w,), device=x.device)
-    fadein[:fade_duration] = torch.arange(fade_duration) / fade_duration
-
-    fadeout = torch.ones(size=(t_w,), device=x.device)
-    fadeout[-fade_duration:] = 1 - (torch.arange(fade_duration)) / fade_duration
-
-    x[..., 1:, :] = x[..., 1:, :] * fadein
-    x[..., :-1, :] = x[..., :-1, :] * fadeout
-
-    pure_size = t_w - 2 * fade_duration
-
-    res = torch.zeros(
-        size=(B, W * (pure_size + fade_duration) + fade_duration), device=x.device
-    )
-
-    for i in range(W):
-        start_frame = i * (t_w - fade_duration)
-        res[..., start_frame : start_frame + t_w] += x[..., i, :]
-
-    res = res[..., edge_influence:-edge_influence]
-    return res
+        cosine = waves[..., 0]
+        mask = cosine == self.max_pool(cosine)
+        mask[:, 0] = False
+        mask[:, -1] = False
+        return GridOutput(mask=mask, waves=waves)
 
 
 def _make_gaussian_kernel(channels, kernel_size, sigma):
-
-    # build gaussian kernel
     x = torch.arange(kernel_size) - kernel_size // 2
     kernel = torch.exp(-(x**2) / (2 * sigma**2))
     kernel = kernel / kernel.sum()
-
-    # shape → (C, 1, K)
-    kernel = kernel.view(1, 1, -1).repeat(channels, 1, 1)
-    return kernel
+    return kernel.view(1, 1, -1).repeat(channels, 1, 1)

@@ -4,10 +4,8 @@ from typing import Literal
 import torch
 from torch import Tensor, nn
 
-from explore_this.model.grid_space_embedding import space_size, advance_index, is_hit
-
+from explore_this.model.grid_space_embedding import advance_index, is_hit, space_size
 from explore_this.viterbi import viterbi
-
 
 @dataclass
 class SubgridOutput:
@@ -15,10 +13,8 @@ class SubgridOutput:
     b_activation: Tensor
     db_activation: Tensor
 
-    features: Tensor
     beat_mask: Tensor
     downbeat_mask: Tensor
-
 
 class BeatSubgrid(nn.Module):
     def __init__(
@@ -55,7 +51,6 @@ class BeatSubgrid(nn.Module):
         )
         is_downbeat = is_downbeat * is_beat
 
-
         self.input_size = beat_space_size * downbeat_space_size
 
         self.register_buffer("next_index", combined_map, persistent=False)  # int tensor
@@ -66,6 +61,8 @@ class BeatSubgrid(nn.Module):
         self.mask_method = mask_method
         self.mask_threshold = mask_threshold
         self.viterbi_transition_prob = viterbi_transition_prob
+        self.register_buffer("transitions", None, persistent=False)
+        self._transition_prob = None
 
     def _activations(self, x: Tensor, mask: Tensor) -> tuple[Tensor, Tensor]:
         probs = x.softmax(dim=-1)
@@ -89,13 +86,15 @@ class BeatSubgrid(nn.Module):
                 raise ValueError("viterbi_transition_prob must be in [0, 1]")
             prob = max(prob, 1e-9)
 
-            transitions = torch.zeros(
-                (self.input_size, self.input_size), device=x.device
-            )
-            transitions[torch.arange(self.input_size, device=x.device), self.next_index] = 1
-            transitions = (
-                transitions * (1 - prob) + prob / self.input_size
-            ).log()
+            if self.transitions is None or self._transition_prob != prob:
+                transitions = x.new_zeros((self.input_size, self.input_size))
+                transitions[
+                    torch.arange(self.input_size, device=x.device), self.next_index
+                ] = 1
+                self.transitions = (
+                    transitions * (1 - prob) + prob / self.input_size
+                ).log()
+                self._transition_prob = prob
 
             b_res = torch.zeros_like(grid_mask)
             sb_res = torch.zeros_like(grid_mask)
@@ -104,7 +103,7 @@ class BeatSubgrid(nn.Module):
                 categoricals = x[b, grid_mask[b]]
                 if categoricals.shape[0] == 0:
                     continue
-                path = viterbi(categoricals, transitions)
+                path = viterbi(categoricals, self.transitions)
                 b_mask = self.is_beat[path]
                 db_mask = self.is_downbeat[path]
 
@@ -128,7 +127,6 @@ class BeatSubgrid(nn.Module):
         return SubgridOutput(
             b_activation=b_res,
             db_activation=db_res,
-            features=x,
             beat_mask=b_mask,
             downbeat_mask=db_mask,
         )

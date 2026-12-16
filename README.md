@@ -1,6 +1,6 @@
 # Explore This!
 
-Beat and downbeat tracking from audio using a learned tatum grid and subgrid. Based on [Explore This!](https://github.com/CPJKU/explore_this) and [Beat This!](https://github.com/CPJKU/beat_this).
+Beat and downbeat tracking from audio using a learned tatum grid and subgrid.
 
 ## Installation
 
@@ -10,7 +10,7 @@ Python 3.10+ with matching PyTorch and TorchAudio builds for CPU or CUDA.
 pip install .
 ```
 
-For pinned dependency versions (Python 3.10–3.12):
+For pinned dependencies (Python 3.10–3.12):
 
 ```bash
 pip install -r requirements.txt
@@ -19,7 +19,7 @@ pip install --no-deps .
 
 ## Model weights
 
-[Download pretrained checkpoints](https://cloud.cp.jku.at/index.php/s/wAkMA2T6NjxJjTo). Use a trusted full model checkpoint for beat and downbeat prediction.
+[Download pretrained checkpoints](https://cloud.cp.jku.at/index.php/s/wAkMA2T6NjxJjTo). Use trusted checkpoints only.
 
 ## Command line
 
@@ -27,7 +27,9 @@ pip install --no-deps .
 explore-this song.wav --checkpoint model.ckpt --output song.beats
 ```
 
-Use `--device cuda` for GPU inference. The output is a TSV file containing beat times in seconds and beat numbers (1 = downbeat). Audio formats depend on TorchAudio and SoundFile.
+Use `--device cuda` for GPU inference and `--mask-method viterbi` for Viterbi decoding. Set `--viterbi-transition-prob` to control the transition probability (default: 0.3).
+
+The output is a TSV file with beat times in seconds and beat numbers (1 = downbeat). Audio formats are those supported by SoundFile.
 
 ## Python API
 
@@ -38,27 +40,19 @@ model = load_model("model.ckpt", device="cpu")
 beats, downbeats = predict_file(model, "song.wav")
 ```
 
-Use `predict_audio(model, signal, sample_rate)` for mono or channels-last NumPy audio. Float samples use the usual [-1, 1] scale; integer PCM is normalized by dtype. Both functions return NumPy arrays of timestamps in seconds.
+Use `predict_audio(model, signal, sample_rate)` for mono or channels-last NumPy audio. Both functions return NumPy arrays of timestamps in seconds. Float audio uses the [-1, 1] scale; integer PCM is normalized by dtype.
 
-Audio is resampled to 22050 Hz and converted to a 128-bin log-mel spectrogram at 50 frames per second. Inference uses overlapping, window-aligned chunks.
-
-### Batch inference
-
-Reuse the log-mel transform when processing multiple files:
+### Multiple files
 
 ```python
 from explore_this.preprocessing import LogMelSpect
 
 log_mel = LogMelSpect(device="cpu")
-for audio_path in ["song1.wav", "song2.wav"]:
-    beats, downbeats = predict_file(model, audio_path, log_mel=log_mel)
+for path in ["song1.wav", "song2.wav"]:
+    beats, downbeats = predict_file(model, path, log_mel=log_mel)
 ```
 
-Use the default transform on the model's device.
-
 ### Viterbi decoding
-
-Set the transition probability between 0 and 1.
 
 ```python
 model.subgrid_processor.mask_method = "viterbi"
@@ -71,14 +65,18 @@ beats, downbeats = predict_file(model, "song.wav")
 ```python
 from explore_this.inference import split_predict_aggregate
 
-prediction = split_predict_aggregate(spect, 1500, "keep_first", model, end_goal="grid")
+prediction = split_predict_aggregate(
+    spect, None, "keep_first", model, end_goal="grid"
+)
 ```
 
-The spectrogram has shape (time, 128) and is on the model's device. Chunk size must be a multiple of the grid window size and at least two windows long. Use `end_goal="grid"` for grid-only checkpoints or `end_goal="subgrid"` for beat and downbeat masks and activations from full checkpoints.
+The input is a (time, 128) log-mel spectrogram at 50 frames per second on the model's device. The audio frontend resamples to 22050 Hz.
+
+Use `end_goal="grid"` for the tatum mask or `end_goal="subgrid"` with a full checkpoint for the tatum, beat and downbeat masks and beat/downbeat activations. Chunk size defaults to approximately 1500 frames, aligned to the model's grid window.
 
 ## License
 
-The code and published model weights are released under the [MIT license](LICENSE). See [training material licensing](https://github.com/CPJKU/beat_this/issues/18) for dataset licensing information.
+The code and published model weights are released under the [MIT license](LICENSE). See [dataset licensing](https://github.com/CPJKU/beat_this/issues/18).
 
 ## Cite
 ```
